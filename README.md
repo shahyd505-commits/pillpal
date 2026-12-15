@@ -1,20 +1,47 @@
 # Pillpal
 
-Pillpal is a medication tracking app that helps you stay on schedule with your doses.
+Pillpal is a medication tracker that counts down to your next dose. It runs in the browser, installs to your phone's home screen, works offline, and keeps all of its data on your device.
 
-## Planned features
+## Features
 
-- **Prescription setup**: upload a prescription and enter the first doses for each medication.
-- **Dose timers**: a countdown to the next dose for every medication.
-- **Taken now button**: one tap records the exact time a dose was taken and schedules the next dose from that time.
-- **Manual dose entry**: log a dose taken earlier, or correct a time.
-- **Medication history**: a full record of every dose taken.
-- **Completed cycle logs**: when a medication course ends, it is archived so you can look it up later.
+- **Prescriptions**: attach a photo or PDF of the prescription when you add a medication. View it later from the medication or from Settings.
+- **First doses**: when adding a medication, say whether you are taking it now, took it at an earlier time, or have not started yet.
+- **Dose timers**: each medication shows a live countdown to its next dose. It turns amber when the dose is due within 10 minutes and red when overdue.
+- **Taken now**: one tap records the current time, and the next dose is scheduled from that time, not from the original plan.
+- **Enter time**: log a dose you took earlier. Every logged dose can be undone or deleted from History.
+- **History**: every dose, grouped by day.
+- **Completed courses**: when a course reaches its number of doses or end date, or you mark it complete, it moves to the Completed tab with its dates, doses taken, late doses and full dose list. You can start the same course again from there.
+- **Reminders**: optional notifications when a dose is due, while the app is open or in the background.
+- **Backup**: save a backup file and restore it on this or another device. Nothing is ever uploaded.
 
 ## Privacy
 
-All data is stored and synced only on your own device. Nothing is sent to a server.
+Pillpal has no server and no account. Medications, doses and prescription files are stored in the browser's IndexedDB on your device. Clearing site data or uninstalling deletes them, so use **Settings → Save backup file** now and then.
 
-## Status
+## Running it
 
-Early planning. The app has not been built yet.
+It is a static site with no build step.
+
+```sh
+npm start          # serves on http://localhost:8080
+npm test           # unit tests for the dose scheduling logic
+```
+
+Any static file server works. To install it on a phone, host the folder on any HTTPS static host, open it in the phone's browser, and choose **Add to Home Screen** (iPhone) or **Install app** (Android).
+
+## Project layout
+
+```
+index.html            page and dialogs
+styles.css            styles, light and dark
+src/app.js            UI and events
+src/db.js             on-device storage (IndexedDB) and backup
+src/schedule.js       dose timing logic, no DOM
+sw.js                 offline cache and notification clicks
+tests/                unit tests (node --test)
+```
+
+## Limits
+
+- Pillpal does not read the text of a prescription. You enter the medicine name, dose and interval yourself.
+- Phones may hold back reminders while the app is fully closed. The timers are always correct when you open it.
