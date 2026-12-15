@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="Track medication doses with timers. All data stays on your device.">
+  <title>Pillpal</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Pillpal</h1>
+    <button id="add-med" class="btn primary">+ Add medication</button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="today" aria-selected="true">Today</button>
+    <button role="tab" data-tab="history">History</button>
+    <button role="tab" data-tab="cycles">Completed</button>
+    <button role="tab" data-tab="settings">Settings</button>
+  </nav>
+
+  <main>
+    <section id="tab-today" class="tab-panel"></section>
+    <section id="tab-history" class="tab-panel" hidden></section>
+    <section id="tab-cycles" class="tab-panel" hidden></section>
+    <section id="tab-settings" class="tab-panel" hidden>
+      <div class="card">
+        <h2>Your data</h2>
+        <p class="muted">Everything is stored only in this browser on this device. Nothing is uploaded. Clearing your browser data or uninstalling will erase it, so save a backup now and then.</p>
+        <p id="persist-status" class="muted"></p>
+        <div class="row">
+          <button id="export" class="btn">Save backup file</button>
+          <label class="btn">Restore from backup<input id="import" type="file" accept="application/json,.json" hidden></label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Reminders</h2>
+        <p class="muted">Pillpal can show a notification when a dose is due while the app is open or running in the background. Phones may pause it when the app is fully closed.</p>
+        <button id="enable-notify" class="btn">Turn on reminders</button>
+        <p id="notify-status" class="muted"></p>
+      </div>
+      <div class="card">
+        <h2>Prescriptions</h2>
+        <div id="prescription-list"></div>
+      </div>
+      <div class="card danger-zone">
+        <h2>Erase everything</h2>
+        <button id="wipe" class="btn danger">Delete all Pillpal data</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Add / edit medication -->
+  <dialog id="med-dialog">
+    <form id="med-form" method="dialog">
+      <h2 id="med-dialog-title">Add medication</h2>
+      <input type="hidden" name="id">
+      <label>Medicine name<input name="name" required autocomplete="off" placeholder="e.g. Amoxicillin"></label>
+      <label>Dose<input name="dose" autocomplete="off" placeholder="e.g. 500 mg, 1 tablet"></label>
+      <label>Take every
+        <span class="inline"><input name="intervalHours" type="number" min="0.25" step="0.25" required value="8"> hours</span>
+      </label>
+      <fieldset>
+        <legend>Course length</legend>
+        <label class="radio"><input type="radio" name="lengthType" value="doses" checked> Number of doses
+          <input name="totalDoses" type="number" min="1" step="1" placeholder="e.g. 21"></label>
+        <label class="radio"><input type="radio" name="lengthType" value="date"> Until date
+          <input name="endDate" type="date"></label>
+        <label class="radio"><input type="radio" name="lengthType" value="ongoing"> Ongoing</label>
+      </fieldset>
+      <fieldset>
+        <legend>Prescription</legend>
+        <select name="prescriptionId"><option value="">None</option></select>
+        <label>Or upload a photo or PDF<input name="prescriptionFile" type="file" accept="image/*,application/pdf" capture="environment"></label>
+      </fieldset>
+      <fieldset id="first-dose-fields">
+        <legend>First dose</legend>
+        <label class="radio"><input type="radio" name="firstDose" value="now" checked> Taking it now</label>
+        <label class="radio"><input type="radio" name="firstDose" value="at"> Already taken at
+          <input name="firstDoseAt" type="datetime-local"></label>
+        <label class="radio"><input type="radio" name="firstDose" value="none"> Not taken yet</label>
+      </fieldset>
+      <label>Notes<textarea name="notes" rows="2" placeholder="e.g. take with food"></textarea></label>
+      <div class="row end">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Manual dose entry -->
+  <dialog id="dose-dialog">
+    <form id="dose-form" method="dialog">
+      <h2>Log a dose</h2>
+      <p id="dose-dialog-med" class="muted"></p>
+      <input type="hidden" name="medId">
+      <label>Taken at<input name="takenAt" type="datetime-local" required></label>
+      <div class="row end">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save dose</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Prescription viewer -->
+  <dialog id="rx-dialog" class="wide">
+    <h2 id="rx-title">Prescription</h2>
+    <div id="rx-body"></div>
+    <div class="row end"><button type="button" class="btn" data-close>Close</button></div>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
