@@ -45,3 +45,7 @@ tests/                unit tests (node --test)
 
 - Pillpal does not read the text of a prescription. You enter the medicine name, dose and interval yourself.
 - Phones may hold back reminders while the app is fully closed. The timers are always correct when you open it.
+
+## Hosting on GitHub Pages
+
+Pushes to `main` deploy automatically through `.github/workflows/pages.yml`. One-time setup: in the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. GitHub Pages needs either a public repository or a paid GitHub plan.
