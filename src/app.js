@@ -1,4 +1,5 @@
 import * as db from './db.js';
+import { parsePrescription } from './rx-parse.js';
 import { status, nextDueAt, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished } from './schedule.js';
 
 const state = { medications: [], doses: [], prescriptions: [], tab: 'today' };
@@ -130,7 +131,8 @@ function renderToday() {
   if (!meds.length) {
     el.innerHTML = `<div class="empty">
       <p><strong>No active medications.</strong></p>
-      <p class="muted">Add a medication with its prescription and first dose, and Pillpal will count down to the next one.</p>
+      <p class="muted">Scan a prescription and Pillpal will fill in the medicines for you to check, then count down to each next dose.</p>
+      <div class="row center"><button class="btn primary" data-act="scan">Scan prescription</button><button class="btn" data-act="add">Add manually</button></div>
     </div>`;
     return;
   }
@@ -369,6 +371,161 @@ function showPrescription(id) {
   $('#rx-dialog').showModal();
 }
 
+// ---------- scan a prescription ----------
+
+const scan = { file: null, url: null, running: false };
+
+function scanStep(step) {
+  for (const el of document.querySelectorAll('#scan-dialog [data-step]')) el.hidden = el.dataset.step !== step;
+}
+
+function openScanDialog() {
+  scanStep('pick');
+  $('#scan-items').innerHTML = '';
+  $('#scan-dialog').showModal();
+}
+
+function previewHtml(file, url) {
+  return file.type === 'application/pdf'
+    ? `<p class="muted">${esc(file.name || 'PDF')} · <a href="${url}" target="_blank" rel="noopener">open</a></p>`
+    : `<img src="${url}" alt="Prescription">`;
+}
+
+async function startScan(file) {
+  if (!file || scan.running) return;
+  scan.running = true;
+  scan.file = file;
+  if (scan.url) URL.revokeObjectURL(scan.url);
+  scan.url = URL.createObjectURL(file);
+  $('#scan-preview-small').innerHTML = previewHtml(file, scan.url);
+  $('#scan-preview').innerHTML = previewHtml(file, scan.url);
+  scanStep('reading');
+  const bar = $('#scan-progress');
+  const label = $('#scan-progress-label');
+  let text = '';
+  try {
+    const { readPrescription } = await import('./ocr.js');
+    text = await readPrescription(file, (p, l) => { bar.value = p; label.textContent = `${l} · ${Math.round(p * 100)}%`; });
+  } catch (err) {
+    console.error(err);
+    toast(err.message || 'Could not read that file');
+  } finally {
+    scan.running = false;
+  }
+  showReview(text);
+}
+
+function showReview(text) {
+  const found = parsePrescription(text);
+  $('#scan-text').textContent = text.trim() || '(no text found)';
+  $('#scan-items').innerHTML = '';
+  for (const m of found) addScanRow(m);
+  if (!found.length) addScanRow(null);
+  $('#scan-summary').textContent = found.length
+    ? `Pillpal found ${found.length} medicine${found.length > 1 ? 's' : ''}. Check each one against the prescription, fix anything wrong, then confirm.`
+    : 'Pillpal couldn’t pick out any medicines. Fill them in below while looking at the prescription, or try a clearer photo.';
+  $('.scan-source').open = !found.length;
+  scanStep('review');
+  updateConfirmLabel();
+}
+
+let rowSeq = 0;
+function addScanRow(m) {
+  const i = rowSeq++;
+  const warn = (field) => (m?.missing?.includes(field) ? ' class="needs-check"' : '');
+  const missingText = m?.missing?.length ? `<p class="check-note">Couldn’t read ${esc(m.missing.join(', '))}. Please fill in.</p>` : '';
+  const hint = m?.durationDays ? `From the prescription: ${m.durationDays} day${m.durationDays > 1 ? 's' : ''}` : m?.asNeeded ? 'Taken only when needed' : '';
+  const row = document.createElement('div');
+  row.className = 'scan-item';
+  row.innerHTML = `
+    <label class="include"><input type="checkbox" name="include" checked> Add this medicine</label>
+    ${missingText}
+    ${m?.source ? `<p class="source-line">“${esc(m.source.replace(/\n/g, ' / '))}”</p>` : ''}
+    <label>Medicine name<input name="name" required value="${esc(m?.name || '')}" placeholder="e.g. Amoxicillin"></label>
+    <label${warn('strength')}>Dose<input name="dose" value="${esc(m?.dose || '')}" placeholder="e.g. 1 tablet · 500 mg"></label>
+    <div class="two">
+      <label${warn('timing')}>Every (hours)<input name="intervalHours" type="number" min="0.25" step="0.25" required value="${m?.intervalHours ?? ''}" placeholder="8"></label>
+      <label${warn('course length')}>Total doses<input name="totalDoses" type="number" min="1" step="1" value="${m?.totalDoses ?? ''}" placeholder="Ongoing"></label>
+    </div>
+    ${hint ? `<p class="muted small">${esc(hint)}</p>` : ''}
+    <label>Notes<input name="notes" value="${esc(m?.notes || '')}" placeholder="e.g. after food"></label>
+    <label>First dose
+      <select name="firstDose">
+        <option value="now">Taking it now</option>
+        <option value="at">Already taken at…</option>
+        <option value="none" selected>Not taken yet</option>
+      </select>
+    </label>
+    <input name="firstDoseAt" type="datetime-local" hidden value="${toLocalInput(Date.now())}">
+    <div class="row end"><button type="button" class="link" data-remove-row>Remove</button></div>`;
+  row.querySelector('[name=firstDose]').onchange = (e) => { row.querySelector('[name=firstDoseAt]').hidden = e.target.value !== 'at'; };
+  row.querySelector('[name=include]').onchange = (e) => {
+    row.classList.toggle('excluded', !e.target.checked);
+    for (const el of row.querySelectorAll('input:not([name=include]), select')) el.disabled = !e.target.checked;
+    updateConfirmLabel();
+  };
+  row.querySelector('[data-remove-row]').onclick = () => { row.remove(); updateConfirmLabel(); };
+  $('#scan-items').append(row);
+  updateConfirmLabel();
+  return row;
+}
+
+function includedRows() {
+  return [...document.querySelectorAll('#scan-items .scan-item')].filter((r) => r.querySelector('[name=include]').checked);
+}
+
+function updateConfirmLabel() {
+  const n = includedRows().length;
+  const btn = $('#scan-confirm');
+  btn.textContent = n ? `Add ${n} medicine${n > 1 ? 's' : ''}` : 'Nothing to add';
+  btn.disabled = !n;
+}
+
+async function confirmScan() {
+  const rows = includedRows();
+  if (!rows.length) return;
+  const rx = { id: db.newId(), name: scan.file.name && !/^image\.\w+$/.test(scan.file.name) ? scan.file.name : `Prescription ${shortDate.format(new Date())}`, type: scan.file.type, blob: scan.file, addedAt: Date.now() };
+  await db.put('prescriptions', rx);
+  state.prescriptions.push(rx);
+  let added = 0;
+  for (const row of rows) {
+    const v = (n) => row.querySelector(`[name=${n}]`).value.trim();
+    const med = {
+      id: db.newId(), status: 'active', createdAt: Date.now() + added,
+      name: v('name'), dose: v('dose'), intervalHours: Number(v('intervalHours')),
+      totalDoses: v('totalDoses') ? Number(v('totalDoses')) : null, endDate: null,
+      prescriptionId: rx.id, notes: v('notes'),
+    };
+    await db.put('medications', med);
+    state.medications.push(med);
+    const first = v('firstDose');
+    const at = first === 'now' ? Date.now() : first === 'at' && v('firstDoseAt') ? fromLocalInput(v('firstDoseAt')) : null;
+    if (at) {
+      const dose = { id: db.newId(), medId: med.id, takenAt: at, source: first === 'now' ? 'button' : 'manual' };
+      await db.put('doses', dose);
+      state.doses.push(dose);
+    }
+    added++;
+  }
+  $('#scan-dialog').close();
+  setTab('today');
+  toast(`Added ${added} medicine${added > 1 ? 's' : ''} from the prescription`);
+}
+
+function bindScan() {
+  $('#scan-rx').onclick = openScanDialog;
+  for (const id of ['#scan-camera', '#scan-file']) {
+    $(id).onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; startScan(f); };
+  }
+  $('#scan-add-row').onclick = () => addScanRow(null).querySelector('[name=name]').focus();
+  $('#scan-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await confirmScan();
+  });
+  // Don't let a tap outside or Escape throw away a scan in progress.
+  $('#scan-dialog').addEventListener('cancel', (e) => { if (scan.running) e.preventDefault(); });
+}
+
 // ---------- reminders ----------
 
 async function notifyDue(med, dueAt) {
@@ -393,6 +550,7 @@ function updateNotifyStatus() {
 
 function bind() {
   $('#add-med').onclick = () => openMedDialog();
+  bindScan();
   for (const b of document.querySelectorAll('[role=tab]')) b.onclick = () => setTab(b.dataset.tab);
   for (const d of document.querySelectorAll('dialog')) {
     d.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) d.close(); });
@@ -424,6 +582,8 @@ function bind() {
     const med = card && medById(card.dataset.med);
     btn.closest('details.menu')?.removeAttribute('open');
     switch (btn.dataset.act) {
+      case 'scan': return openScanDialog();
+      case 'add': return openMedDialog();
       case 'take': return logDose(med.id, Date.now(), 'button');
       case 'manual': return openDoseDialog(med);
       case 'edit': return openMedDialog(med);

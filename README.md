@@ -4,7 +4,8 @@ Pillpal is a medication tracker that counts down to your next dose. It runs in t
 
 ## Features
 
-- **Prescriptions**: attach a photo or PDF of the prescription when you add a medication. View it later from the medication or from Settings.
+- **Scan a prescription**: take a photo or pick a photo or PDF. Pillpal reads it on the device and fills in each medicine's name, dose, timing (OD, BD, TDS, 1-0-1, every 8 hours…), course length and notes such as "after food". You check and edit everything on a review screen before anything is saved. Anything it couldn't read is highlighted.
+- **Prescriptions**: the scanned or attached file is kept with the medication. View it later from the medication or from Settings.
 - **First doses**: when adding a medication, say whether you are taking it now, took it at an earlier time, or have not started yet.
 - **Dose timers**: each medication shows a live countdown to its next dose. It turns amber when the dose is due within 10 minutes and red when overdue.
 - **Taken now**: one tap records the current time, and the next dose is scheduled from that time, not from the original plan.
@@ -37,13 +38,17 @@ styles.css            styles, light and dark
 src/app.js            UI and events
 src/db.js             on-device storage (IndexedDB) and backup
 src/schedule.js       dose timing logic, no DOM
+src/ocr.js            on-device text reading for photos and PDFs
+src/rx-parse.js       turns prescription text into medication suggestions
+vendor/               Tesseract.js (OCR) and PDF.js, bundled so nothing loads from a CDN
 sw.js                 offline cache and notification clicks
 tests/                unit tests (node --test)
 ```
 
 ## Limits
 
-- Pillpal does not read the text of a prescription. You enter the medicine name, dose and interval yourself.
+- Scanning works best on printed or typed prescriptions. Handwriting is often misread, so always check the review screen.
+- The first scan downloads the text reader (about 7 MB) from the app's own site. After that it works offline.
 - Phones may hold back reminders while the app is fully closed. The timers are always correct when you open it.
 
 ## Hosting on GitHub Pages
