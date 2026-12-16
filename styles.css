@@ -145,13 +145,24 @@ label.radio input:not([type=radio]) { flex: 1 1 160px; margin: 0; }
 .scan-source { margin: 8px 0 12px; }
 .scan-source summary { cursor: pointer; color: var(--brand); font-weight: 600; }
 .scan-source pre { white-space: pre-wrap; font-size: .8rem; background: var(--bg); padding: 8px; border-radius: 8px; max-height: 200px; overflow: auto; }
-.scan-item { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
-.scan-item label.include { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; font-size: 1rem; }
-.scan-item label.include input { width: 20px; height: 20px; accent-color: var(--brand); }
-.scan-item.excluded > :not(.include) { opacity: .45; }
-.scan-item input:not([type=checkbox]), .scan-item select { background: var(--card); }
+.scan-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 10px; }
+.scan-item { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.scan-view { display: flex; gap: 12px; align-items: flex-start; }
+.scan-view input[type=checkbox] { width: 22px; height: 22px; margin-top: 2px; accent-color: var(--brand); flex: none; }
+.scan-info { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.scan-info strong { font-size: 1.05rem; }
+.scan-item.excluded .scan-info { opacity: .4; text-decoration: line-through; }
+.scan-edit { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 4px; }
+.scan-edit input, .scan-edit select { background: var(--bg) !important; }
 .scan-item .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .scan-item .two label { margin: 6px 0; }
+.chip { justify-self: start; font-size: .8rem; padding: 2px 10px; border-radius: 99px; margin-top: 4px; }
+.chip.warn { color: var(--warn); background: var(--warn-soft); }
+.small-btn { min-height: 36px; padding: 0 12px; font-size: .9rem; }
+.start-choice { margin-top: 14px; }
+.tips { padding-left: 20px; }
+.link-like { cursor: pointer; color: var(--brand); font-weight: 600; }
+input.needs-check { border-color: var(--warn) !important; box-shadow: 0 0 0 2px var(--warn-soft); }
 .source-line { font-size: .8rem; color: var(--muted); font-style: italic; margin: 4px 0; }
 .check-note { font-size: .85rem; color: var(--warn); background: var(--warn-soft); padding: 6px 10px; border-radius: 8px; margin: 6px 0; }
 label.needs-check input { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-soft); }

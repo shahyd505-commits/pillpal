@@ -79,7 +79,7 @@
       <fieldset>
         <legend>Prescription</legend>
         <select name="prescriptionId"><option value="">None</option></select>
-        <label>Or upload a photo or PDF<input name="prescriptionFile" type="file" accept="image/*,application/pdf" capture="environment"></label>
+        <button type="button" class="link" data-act="scan-instead">Have the prescription? Scan it and Pillpal fills this in</button>
       </fieldset>
       <fieldset id="first-dose-fields">
         <legend>First dose</legend>
@@ -115,19 +115,37 @@
       <p id="scan-progress-label" class="muted">Starting</p>
       <p class="muted small">The first scan takes longer while the text reader loads. After that it works offline.</p>
     </div>
-    <form data-step="review" id="scan-form" hidden>
-      <h2>Check the details</h2>
+    <div data-step="nothing" hidden>
+      <h2>Couldn’t read any medicines</h2>
+      <div class="scan-preview" id="scan-preview-fail"></div>
+      <p id="scan-error" class="check-note" hidden></p>
+      <p class="muted">Pillpal couldn’t find medicine names in this file. This usually means the photo is blurry, too dark, taken at an angle, or the prescription is handwritten.</p>
+      <ul class="tips muted small"><li>Lay the prescription flat in good light</li><li>Hold the phone straight above it and fill the screen</li><li>If you have the PDF from the hospital, upload that instead</li></ul>
+      <details><summary class="link-like">Text Pillpal read</summary><pre id="scan-text-fail"></pre></details>
+      <div class="row end">
+        <button type="button" class="btn" data-scan-manual>Type them in instead</button>
+        <button type="button" class="btn primary" data-scan-again>Try another photo</button>
+      </div>
+    </div>
+    <form data-step="review" id="scan-form" hidden novalidate>
+      <h2>Is this correct?</h2>
       <p id="scan-summary" class="muted"></p>
       <details class="scan-source">
-        <summary>Show prescription</summary>
+        <summary>Compare with the prescription</summary>
         <div class="scan-preview" id="scan-preview"></div>
         <details><summary>Text Pillpal read</summary><pre id="scan-text"></pre></details>
       </details>
-      <div id="scan-items"></div>
-      <button type="button" id="scan-add-row" class="btn">+ Add a medicine it missed</button>
+      <ul id="scan-items" class="scan-list"></ul>
+      <button type="button" id="scan-add-row" class="btn small-btn">+ Add a medicine it missed</button>
+      <label class="start-choice">First doses
+        <select id="scan-start">
+          <option value="none">Not taken yet. I’ll tap Taken now for each</option>
+          <option value="now">I’m taking them all now</option>
+        </select>
+      </label>
       <div class="row end sticky-actions">
-        <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn primary" id="scan-confirm">Confirm</button>
+        <button type="button" class="btn" data-scan-again>Scan again</button>
+        <button type="submit" class="btn primary" id="scan-confirm">Yes, add these</button>
       </div>
     </form>
   </dialog>

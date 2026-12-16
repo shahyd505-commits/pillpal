@@ -70,3 +70,88 @@ test('durations', () => {
   assert.equal(durationDays('x 3d'), 3);
   assert.equal(durationDays('500 mg'), null);
 });
+
+const pick = (m) => [m.name, m.strength, m.intervalHours, m.durationDays];
+
+test('brand names with bare strengths and dosing patterns (no Tab/Cap or units)', () => {
+  const meds = parsePrescription(`Dr. Mariyam Shifa MBBS, MD
+ADK Hospital, Male'
+Name: Ibrahim Age 41 14-12-2026
+R/
+Augmentin 625 1-0-1 x 5d
+Brufen 400 1-1-1 after meals x 3d
+Pan 40 1-0-0 before breakfast x 10d
+Montek LC 0-0-1 x 7d
+Review after 1 week`);
+  assert.deepEqual(meds.map(pick), [
+    ['Augmentin', '625', 12, 5],
+    ['Brufen', '400', 8, 3],
+    ['Pan', '40', 24, 10],
+    ['Montek LC', '', 24, 7],
+  ]);
+  assert.ok(meds[0].missing.includes('strength unit'));
+});
+
+test('skewed photo: duration line read above its medicine', () => {
+  const meds = parsePrescription(`R/
+x 5d
+Augmentin 625 1-0-1
+Pan 40 1-0-0 before breakfast x 10d`);
+  assert.deepEqual(meds.map(pick), [['Augmentin', '625', 12, 5], ['Pan', '40', 24, 10]]);
+});
+
+test('hospital table from a PDF with wrapped cells', () => {
+  const meds = parsePrescription(`Indira Gandhi Memorial Hospital
+Outpatient Prescription
+Patient: Aishath Nadha   NIC: A123456   Date: 15/12/2026
+#   Medicine   Dose   Route   Frequency   Duration   Qty
+1   CO-AMOXICLAV 625MG TABLET   1 tab   Oral   Three times a day   7 Days   21
+2   PANTOPRAZOLE 40MG TABLET   1 tab   Oral   Once daily before breakfast   14 Days   14
+Every 6 hours when
+3   PARACETAMOL 500MG TABLET   2 tab   Oral   5 Days   20
+required
+SALBUTAMOL 100MCG 2
+4   Inhalation   Four times a day   10 Days   1
+INHALER puffs
+Dispensed by: Pharmacy`);
+  assert.deepEqual(meds.map(pick), [
+    ['Co-amoxiclav', '625 mg', 8, 7],
+    ['Pantoprazole', '40 mg', 24, 14],
+    ['Paracetamol', '500 mg', 6, 5],
+    ['Salbutamol', '100 mcg', 6, 10],
+  ]);
+  assert.equal(meds[2].asNeeded, true);
+});
+
+test('OCR joined list number onto the name', () => {
+  const [m] = parsePrescription('1co-amoxiclav 625 MG TABLET 1 tab Oral Three times a day 7 Days 21');
+  assert.equal(m.name, 'Co-amoxiclav');
+});
+
+test('OCR misreads from a shadowed phone photo of a hospital table', () => {
+  const meds = parsePrescription(`LJ       Medicine        Dose Route      Frequency     Duration | Qty
+1 | CO-AMOXICLAY 625MG TABLET [1tab | Oral    Three times a day      7Oays |21
+2 | PANTOPRAZOLE 40MG TABLET |[1wmb | Oral    Once dally before breakfast | 14 Days | 14
+3 | PARACETAMOL S00MG TABLET |2wmb | Oral  rr -   SDays |20`);
+  assert.deepEqual(meds.map(pick), [
+    ['Co-amoxiclay', '625 mg', 8, 7],
+    ['Pantoprazole', '40 mg', 24, 14],
+    ['Paracetamol', '500 mg', null, null],
+  ]);
+  assert.deepEqual(meds[2].missing, ['timing', 'course length']);
+});
+
+test('details borrowed across a gap are marked unsure', () => {
+  const meds = parsePrescription(`3 | PARACETAMOL 500MG TABLET |2 tab | Oral
+
+10Days |1
+
+Inhalation | Four times a day`);
+  assert.equal(meds.length, 1);
+  assert.deepEqual(meds[0].unsure, ['course length', 'how often']);
+});
+
+test('dosing pattern with a lost dash', () => {
+  const [m] = parsePrescription('Augmentin 625 10-1 x54');
+  assert.equal(m.intervalHours, 12);
+});
