@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="system" data-accent="teal" data-size="normal">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,86 +9,117 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <script>
+    // Apply saved appearance before first paint to avoid a flash.
+    try {
+      const s = JSON.parse(localStorage.getItem('pillpal-settings') || '{}');
+      for (const k of ['theme', 'accent', 'size']) if (s[k]) document.documentElement.dataset[k] = s[k];
+    } catch {}
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
-    <h1>Pillpal</h1>
-    <div class="top-actions">
-      <button id="scan-rx" class="btn primary">Scan prescription</button>
-      <button id="add-med" class="btn ghost" aria-label="Add medication manually">+ Add</button>
+    <div class="brand">
+      <svg viewBox="0 0 512 512" aria-hidden="true"><g transform="rotate(-45 256 256)"><rect x="116" y="196" width="280" height="120" rx="60" fill="currentColor" opacity=".35"/><path d="M256 196h80a60 60 0 0 1 0 120h-80z" fill="currentColor"/></g></svg>
+      <h1 id="screen-title">Pillpal</h1>
     </div>
+    <button id="add-btn" class="icon-round" aria-label="Add a prescription">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </button>
   </header>
 
-  <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="today" aria-selected="true">Today</button>
-    <button role="tab" data-tab="history">History</button>
-    <button role="tab" data-tab="cycles">Completed</button>
-    <button role="tab" data-tab="settings">Settings</button>
-  </nav>
-
   <main>
-    <section id="tab-today" class="tab-panel"></section>
-    <section id="tab-history" class="tab-panel" hidden></section>
-    <section id="tab-cycles" class="tab-panel" hidden></section>
-    <section id="tab-settings" class="tab-panel" hidden>
-      <div class="card">
-        <h2>Your data</h2>
-        <p class="muted">Everything is stored only in this browser on this device. Nothing is uploaded. Clearing your browser data or uninstalling will erase it, so save a backup now and then.</p>
-        <p id="persist-status" class="muted"></p>
-        <div class="row">
-          <button id="export" class="btn">Save backup file</button>
-          <label class="btn">Restore from backup<input id="import" type="file" accept="application/json,.json" hidden></label>
-        </div>
-      </div>
-      <div class="card">
-        <h2>Reminders</h2>
-        <p class="muted">Pillpal can show a notification when a dose is due while the app is open or running in the background. Phones may pause it when the app is fully closed.</p>
-        <button id="enable-notify" class="btn">Turn on reminders</button>
-        <p id="notify-status" class="muted"></p>
-      </div>
-      <div class="card">
-        <h2>Prescriptions</h2>
-        <div id="prescription-list"></div>
-      </div>
-      <div class="card danger-zone">
-        <h2>Erase everything</h2>
-        <button id="wipe" class="btn danger">Delete all Pillpal data</button>
-      </div>
-    </section>
+    <section id="screen-dashboard" class="screen"></section>
+    <section id="screen-history" class="screen" hidden></section>
+    <section id="screen-completed" class="screen" hidden></section>
+    <section id="screen-settings" class="screen" hidden></section>
+    <section id="screen-detail" class="screen" hidden></section>
   </main>
 
-  <!-- Add / edit medication -->
-  <dialog id="med-dialog">
-    <form id="med-form" method="dialog">
-      <h2 id="med-dialog-title">Add medication</h2>
-      <input type="hidden" name="id">
-      <label>Medicine name<input name="name" required autocomplete="off" placeholder="e.g. Amoxicillin"></label>
-      <label>Dose<input name="dose" autocomplete="off" placeholder="e.g. 500 mg, 1 tablet"></label>
-      <label>Take every
-        <span class="inline"><input name="intervalHours" type="number" min="0.25" step="0.25" required value="8"> hours</span>
+  <nav class="bottomnav" aria-label="Main">
+    <button data-screen="dashboard" aria-current="page">
+      <svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <span>Dashboard</span>
+    </button>
+    <button data-screen="history">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>History</span>
+    </button>
+    <button data-screen="completed">
+      <svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m9 12 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Completed</span>
+    </button>
+    <button data-screen="settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+
+  <!-- Add sheet -->
+  <dialog id="add-sheet" class="sheet">
+    <h2>Add a prescription</h2>
+    <p class="muted">You can add several at once, for different people.</p>
+    <div class="sheet-actions">
+      <label class="option-card">
+        <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span><strong>Take a photo</strong><small>Scan a paper prescription</small></span>
+        <input id="scan-camera" type="file" accept="image/*" capture="environment" hidden>
       </label>
-      <fieldset>
-        <legend>Course length</legend>
-        <label class="radio"><input type="radio" name="lengthType" value="doses" checked> Number of doses
-          <input name="totalDoses" type="number" min="1" step="1" placeholder="e.g. 21"></label>
-        <label class="radio"><input type="radio" name="lengthType" value="date"> Until date
-          <input name="endDate" type="date"></label>
-        <label class="radio"><input type="radio" name="lengthType" value="ongoing"> Ongoing</label>
-      </fieldset>
-      <fieldset>
-        <legend>Prescription</legend>
-        <select name="prescriptionId"><option value="">None</option></select>
-        <button type="button" class="link" data-act="scan-instead">Have the prescription? Scan it and Pillpal fills this in</button>
-      </fieldset>
-      <fieldset id="first-dose-fields">
-        <legend>First dose</legend>
-        <label class="radio"><input type="radio" name="firstDose" value="now" checked> Taking it now</label>
-        <label class="radio"><input type="radio" name="firstDose" value="at"> Already taken at
-          <input name="firstDoseAt" type="datetime-local"></label>
-        <label class="radio"><input type="radio" name="firstDose" value="none"> Not taken yet</label>
-      </fieldset>
-      <label>Notes<textarea name="notes" rows="2" placeholder="e.g. take with food"></textarea></label>
+      <label class="option-card">
+        <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v4h4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span><strong>Upload photos or PDFs</strong><small>Pick one or more prescriptions</small></span>
+        <input id="scan-files" type="file" accept="image/*,application/pdf" multiple hidden>
+      </label>
+      <button class="option-card" data-act="manual">
+        <svg viewBox="0 0 24 24"><path d="M5 19h4l10-10-4-4L5 15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span><strong>Type it in</strong><small>No photo needed</small></span>
+      </button>
+    </div>
+    <div class="row end"><button type="button" class="btn" data-close>Cancel</button></div>
+  </dialog>
+
+  <!-- Reading progress -->
+  <dialog id="reading-dialog">
+    <h2>Reading prescriptions</h2>
+    <p id="reading-file" class="muted"></p>
+    <progress id="reading-progress" max="1" value="0"></progress>
+    <p id="reading-label" class="muted small">Starting</p>
+    <p class="muted small">Everything is read on this device. The first scan takes longer while the text reader loads.</p>
+  </dialog>
+
+  <!-- Review drafts (scanned or typed) -->
+  <dialog id="review-dialog" class="full">
+    <form id="review-form" novalidate>
+      <header class="dialog-head">
+        <button type="button" class="btn ghost-btn" data-close>Cancel</button>
+        <h2>Is this correct?</h2>
+        <span></span>
+      </header>
+      <p id="review-summary" class="muted"></p>
+      <div id="review-groups"></div>
+      <div class="row">
+        <label class="btn">+ Scan another<input id="review-more" type="file" accept="image/*,application/pdf" multiple hidden></label>
+        <button type="button" class="btn" data-act="review-add-manual">+ Type another</button>
+      </div>
+      <div class="sticky-actions">
+        <button type="submit" class="btn primary big" id="review-confirm">Yes, add these</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit a medicine on an active prescription -->
+  <dialog id="med-dialog">
+    <form id="med-form">
+      <h2>Edit medicine</h2>
+      <input type="hidden" name="id">
+      <label>Medicine name<input name="name" required autocomplete="off"></label>
+      <label>Dose<input name="dose" autocomplete="off" placeholder="e.g. 1 tablet · 500 mg"></label>
+      <div class="two">
+        <label>Every (hours)<input name="intervalHours" type="number" min="0.25" step="0.25" required></label>
+        <label>Total doses<input name="totalDoses" type="number" min="1" step="1" placeholder="Ongoing"></label>
+      </div>
+      <label>Notes<input name="notes" placeholder="e.g. after food"></label>
       <div class="row end">
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
@@ -96,81 +127,68 @@
     </form>
   </dialog>
 
-  <!-- Scan a prescription -->
-  <dialog id="scan-dialog" class="wide">
-    <div data-step="pick">
-      <h2>Scan prescription</h2>
-      <p class="muted">Take a photo or choose a photo or PDF. Pillpal reads it on this device and fills in the medicines for you to check. Nothing is uploaded.</p>
-      <div class="pick-buttons">
-        <label class="btn primary big">Take photo<input id="scan-camera" type="file" accept="image/*" capture="environment" hidden></label>
-        <label class="btn big">Choose photo or PDF<input id="scan-file" type="file" accept="image/*,application/pdf" hidden></label>
-      </div>
-      <p class="muted small">Tip: lay the prescription flat in good light and fill the frame. Printed prescriptions read best; handwriting may need more corrections.</p>
-      <div class="row end"><button type="button" class="btn" data-close>Cancel</button></div>
-    </div>
-    <div data-step="reading" hidden>
-      <h2>Reading prescription</h2>
-      <div class="scan-preview" id="scan-preview-small"></div>
-      <progress id="scan-progress" max="1" value="0"></progress>
-      <p id="scan-progress-label" class="muted">Starting</p>
-      <p class="muted small">The first scan takes longer while the text reader loads. After that it works offline.</p>
-    </div>
-    <div data-step="nothing" hidden>
-      <h2>Couldn’t read any medicines</h2>
-      <div class="scan-preview" id="scan-preview-fail"></div>
-      <p id="scan-error" class="check-note" hidden></p>
-      <p class="muted">Pillpal couldn’t find medicine names in this file. This usually means the photo is blurry, too dark, taken at an angle, or the prescription is handwritten.</p>
-      <ul class="tips muted small"><li>Lay the prescription flat in good light</li><li>Hold the phone straight above it and fill the screen</li><li>If you have the PDF from the hospital, upload that instead</li></ul>
-      <details><summary class="link-like">Text Pillpal read</summary><pre id="scan-text-fail"></pre></details>
+  <!-- Edit prescription details -->
+  <dialog id="rx-edit-dialog">
+    <form id="rx-edit-form">
+      <h2>Prescription details</h2>
+      <input type="hidden" name="id">
+      <label>For<input name="label" required list="people-list" autocomplete="off"></label>
+      <div class="detail-fields"></div>
       <div class="row end">
-        <button type="button" class="btn" data-scan-manual>Type them in instead</button>
-        <button type="button" class="btn primary" data-scan-again>Try another photo</button>
-      </div>
-    </div>
-    <form data-step="review" id="scan-form" hidden novalidate>
-      <h2>Is this correct?</h2>
-      <p id="scan-summary" class="muted"></p>
-      <details class="scan-source">
-        <summary>Compare with the prescription</summary>
-        <div class="scan-preview" id="scan-preview"></div>
-        <details><summary>Text Pillpal read</summary><pre id="scan-text"></pre></details>
-      </details>
-      <ul id="scan-items" class="scan-list"></ul>
-      <button type="button" id="scan-add-row" class="btn small-btn">+ Add a medicine it missed</button>
-      <label class="start-choice">First doses
-        <select id="scan-start">
-          <option value="none">Not taken yet. I’ll tap Taken now for each</option>
-          <option value="now">I’m taking them all now</option>
-        </select>
-      </label>
-      <div class="row end sticky-actions">
-        <button type="button" class="btn" data-scan-again>Scan again</button>
-        <button type="submit" class="btn primary" id="scan-confirm">Yes, add these</button>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Manual dose entry -->
+  <!-- Log or edit a dose time -->
   <dialog id="dose-dialog">
-    <form id="dose-form" method="dialog">
-      <h2>Log a dose</h2>
-      <p id="dose-dialog-med" class="muted"></p>
+    <form id="dose-form">
+      <h2 id="dose-title">Log a dose</h2>
+      <p id="dose-med" class="muted"></p>
       <input type="hidden" name="medId">
+      <input type="hidden" name="doseId">
       <label>Taken at<input name="takenAt" type="datetime-local" required></label>
       <div class="row end">
         <button type="button" class="btn" data-close>Cancel</button>
-        <button type="submit" class="btn primary">Save dose</button>
+        <button type="submit" class="btn primary">Save</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Prescription viewer -->
-  <dialog id="rx-dialog" class="wide">
-    <h2 id="rx-title">Prescription</h2>
-    <div id="rx-body"></div>
+  <!-- Complete a prescription -->
+  <dialog id="complete-dialog">
+    <div class="complete-icon">✓</div>
+    <h2 id="complete-title">Prescription finished</h2>
+    <p id="complete-text" class="muted"></p>
+    <p class="muted small">Once completed, it moves to Completed and can no longer be edited.</p>
+    <div class="row end">
+      <button type="button" class="btn" id="complete-later">Not yet</button>
+      <button type="button" class="btn primary" id="complete-yes">Mark prescription complete</button>
+    </div>
+  </dialog>
+
+  <!-- File viewer -->
+  <dialog id="file-dialog" class="wide">
+    <h2 id="file-title">Prescription</h2>
+    <div id="file-body"></div>
     <div class="row end"><button type="button" class="btn" data-close>Close</button></div>
   </dialog>
 
+  <!-- Erase everything -->
+  <dialog id="erase-dialog">
+    <form id="erase-form">
+      <h2 class="danger-text">Erase everything?</h2>
+      <p class="muted">This permanently deletes every prescription, medicine, dose and file from this device. Save a backup first if you might need them.</p>
+      <label>Type <strong>ERASE</strong> to confirm<input name="confirm" autocomplete="off" autocapitalize="characters"></label>
+      <div class="row end">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn danger-fill">Erase everything</button>
+      </div>
+    </form>
+  </dialog>
+
+  <datalist id="people-list"></datalist>
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script type="module" src="src/app.js"></script>
