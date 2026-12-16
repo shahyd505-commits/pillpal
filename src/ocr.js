@@ -90,10 +90,13 @@ async function ocrImages(images, onProgress) {
   // 1. shadow-corrected image read as rows (keeps table rows and "name dose timing" lines together)
   // 2. same image with automatic layout detection
   // 3. the original image, in case the correction hurt
+  // Later passes only run when earlier ones leave medicines incomplete.
   const passes = [
     { img: 'clean', psm: Tesseract.PSM.SINGLE_COLUMN },
     { img: 'clean', psm: Tesseract.PSM.AUTO },
     { img: 'raw', psm: Tesseract.PSM.SINGLE_COLUMN },
+    // 4. scattered words, which suits handwriting where lines wander
+    { img: 'clean', psm: Tesseract.PSM.SPARSE_TEXT },
   ];
   let step = 0;
   const totalSteps = passes.length * images.length;
