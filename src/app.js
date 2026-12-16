@@ -1,4 +1,5 @@
 import * as db from './db.js';
+import { icon } from './icons.js';
 import { parsePrescription, parseDetails } from './rx-parse.js';
 import { status, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished } from './schedule.js';
 
@@ -79,10 +80,14 @@ function toast(msg, action) {
   toast.t = setTimeout(() => el.classList.remove('show'), action ? 6000 : 3000);
 }
 
+// Each person gets their own colour, so people with the same initial are easy to tell apart.
+const HUES = [172, 30, 280, 215, 340, 130, 250, 5];
 function hue(label) {
+  const i = people().indexOf(label);
+  if (i >= 0) return HUES[i % HUES.length];
   let h = 0;
-  for (const c of String(label)) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return h;
+  for (const c of String(label)) h = (h * 31 + c.charCodeAt(0)) % HUES.length;
+  return HUES[h];
 }
 function avatar(label, size = '') {
   const l = label || '?';
@@ -98,7 +103,7 @@ function courseText(hours, doses) {
   if (!hours) return '';
   if (!doses) return `${everyText(hours)} · ongoing`;
   const days = Math.round((doses * hours) / 24);
-  return `${everyText(hours)} · ${doses} doses${days >= 1 ? ` (${days} day${days > 1 ? 's' : ''})` : ''}`;
+  return `${everyText(hours)} · ${doses} dose${doses === 1 ? '' : 's'}${days >= 1 ? ` (${days} day${days > 1 ? 's' : ''})` : ''}`;
 }
 
 const rxById = (id) => state.prescriptions.find((p) => p.id === id);
@@ -242,7 +247,7 @@ function renderDashboard() {
   const list = activeRx();
   if (!list.length) {
     el.innerHTML = `<div class="empty">
-      <div class="empty-art">💊</div>
+      <div class="empty-art">${icon('pill')}</div>
       <h2>No active prescriptions</h2>
       <p class="muted">Scan a prescription and Pillpal fills in the medicines for you to check, then counts down to every dose.</p>
       <button class="btn primary big" data-act="open-add">Add a prescription</button>
@@ -267,7 +272,7 @@ function rxGroup(rx) {
         <span><strong>${esc(rx.label)}</strong><small>${esc(sub)}</small>${d.diagnosis ? `<small class="dx">${esc(d.diagnosis)}</small>` : ''}</span>
       </button>
       <details class="menu">
-        <summary aria-label="Prescription options">⋯</summary>
+        <summary aria-label="Prescription options">${icon('ellipsis-vertical')}</summary>
         <div>
           <button data-act="detail">View details</button>
           <button data-act="edit-rx">Edit details</button>
@@ -303,7 +308,7 @@ function medCard(med) {
       <span class="muted small">${esc(meta.join(' · '))}</span>
       <span class="med-actions">
         <button class="icon-btn" data-act="edit-med" aria-label="Edit ${esc(med.name)}">
-          <svg viewBox="0 0 24 24"><path d="M5 19h4l10-10-4-4L5 15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+          ${icon('pencil')}</button>
         ${finished ? '<span class="badge">Finished</span>' : `
         <button class="btn small-btn" data-act="manual-dose">Enter time</button>
         <button class="btn primary small-btn" data-act="take">Taken now</button>`}
@@ -335,11 +340,11 @@ function tick() {
   if (card) {
     card.className = `next-card ${next?.s.kind || ''}`;
     card.innerHTML = next
-      ? `<small>${next.s.kind === 'overdue' ? 'Overdue' : 'Next dose'}</small>
+      ? `<small>${icon('alarm-clock')}${next.s.kind === 'overdue' ? 'Overdue' : 'Next dose'}</small>
          <div class="next-main"><b>${next.s.kind === 'overdue' ? `${formatDuration(next.s.ms)} late` : formatDuration(next.s.ms)}</b>
          <span>${esc(next.med.name)} for ${esc(next.rx.label)} · ${esc(fmtWhen(next.s.dueAt))}</span></div>
          ${overdue > 1 ? `<small>${overdue} doses overdue</small>` : ''}`
-      : '<small>Next dose</small><div class="next-main"><span>Tap “Taken now” when you take the first dose of each medicine.</span></div>';
+      : `<small>${icon('alarm-clock')}Next dose</small><div class="next-main"><span>Tap “Taken now” when you take the first dose of each medicine.</span></div>`;
   }
 }
 
@@ -352,7 +357,7 @@ function renderHistory() {
     .sort((a, b) => b.takenAt - a.takenAt);
   const filter = personFilter(state.prescriptions);
   if (!doses.length) {
-    el.innerHTML = `${filter}<div class="empty"><div class="empty-art">🕑</div><p class="muted">Every dose you take is recorded here.</p></div>`;
+    el.innerHTML = `${filter}<div class="empty"><div class="empty-art">${icon('history')}</div><p class="muted">Every dose you take is recorded here.</p></div>`;
     return;
   }
   const groups = new Map();
@@ -373,9 +378,9 @@ function renderHistory() {
           <span class="time">${timeFmt.format(new Date(d.takenAt))}</span>
           ${avatar(rx.label, 'xs')}
           <span class="name">${esc(med.name)}<small>${esc(rx.label)}${d.source === 'manual' ? ' · entered' : ''}${d.editedAt ? ' · edited' : ''}</small></span>
-          ${locked ? '<span class="lock" title="Completed prescription" aria-label="Locked">🔒</span>'
+          ${locked ? `<span class="lock" title="Completed prescription" aria-label="Locked">${icon('lock')}</span>`
             : `<button class="icon-btn" data-act="edit-dose" aria-label="Change time">
-                <svg viewBox="0 0 24 24"><path d="M5 19h4l10-10-4-4L5 15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>`}
+                ${icon('pencil')}</button>`}
         </li>`;
       }).join('')}</ul>
     </div>`).join('')}`;
@@ -387,7 +392,7 @@ function renderCompleted() {
   const el = $('#screen-completed');
   const list = completedRx();
   if (!list.length) {
-    el.innerHTML = `<div class="empty"><div class="empty-art">📋</div><h2>Nothing completed yet</h2>
+    el.innerHTML = `<div class="empty"><div class="empty-art">${icon('clipboard-check')}</div><h2>Nothing completed yet</h2>
       <p class="muted">When a prescription's course ends, mark it complete and it's kept here to look up later.</p></div>`;
     return;
   }
@@ -405,7 +410,7 @@ function renderCompleted() {
         <small>${esc(meds.map((m) => m.name).join(', '))}</small>
         <small>${esc([d.centre, range].filter(Boolean).join(' · '))}</small>
       </span>
-      <span class="chev">›</span>
+      <span class="chev">${icon('chevron-right')}</span>
     </button></li>`;
   }).join('')}</ul>`;
 }
@@ -420,7 +425,7 @@ function renderDetail() {
   const info = DETAIL_FIELDS.filter(([k]) => d[k]).map(([k, label]) => `<div><dt>${label}</dt><dd>${esc(d[k])}</dd></div>`).join('');
   el.dataset.rx = rx.id;
   el.innerHTML = `
-    <button class="back" data-act="back">‹ Back</button>
+    <button class="back" data-act="back">${icon('chevron-left')}Back</button>
     <div class="detail-head">
       ${avatar(rx.label, 'lg')}
       <div><h2>${esc(rx.label)}</h2>
@@ -448,11 +453,11 @@ function renderDetail() {
           <div><dt>First dose</dt><dd>${s.firstDoseAt ? esc(shortDate.format(new Date(s.firstDoseAt))) : '–'}</dd></div>
           <div><dt>Last dose</dt><dd>${s.lastDoseAt ? esc(shortDate.format(new Date(s.lastDoseAt))) : '–'}</dd></div>
         </dl>
-        ${doses.length ? `<details><summary>All ${doses.length} doses</summary>
+        ${doses.length ? `<details><summary>${doses.length === 1 ? 'The dose' : `All ${doses.length} doses`}</summary>
           <ol class="dose-ol">${doses.map((x) => `<li>${esc(dateTimeFmt.format(new Date(x.takenAt)))}${x.editedAt ? ' <small class="muted">(edited)</small>' : ''}</li>`).join('')}</ol></details>` : ''}
       </div>`;
     }).join('')}
-    ${locked ? '<p class="muted small center">🔒 Completed prescriptions are kept as a record and can’t be changed.</p>'
+    ${locked ? `<p class="muted small center locked-note">${icon('lock')} Completed prescriptions are kept as a record and can’t be changed.</p>`
       : '<button class="btn primary big wide-btn" data-act="complete">Mark prescription complete</button>'}`;
 }
 
@@ -465,26 +470,26 @@ function renderSettings() {
     <label><input type="radio" name="${name}" value="${v}" ${String(value) === String(v) ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>`;
   const notifyState = !('Notification' in window) ? 'unsupported' : Notification.permission;
   const counts = { active: activeRx().length, completed: completedRx().length, files: state.prescriptions.filter((p) => p.blob).length };
-  const section = (key, icon, title, sub, body) => `
+  const section = (key, ico, title, sub, body) => `
     <details class="setting" data-section="${key}" ${open.has(key) ? 'open' : ''}>
-      <summary><span class="s-icon">${icon}</span><span class="s-text"><strong>${title}</strong><small>${sub}</small></span><span class="chev">›</span></summary>
+      <summary><span class="s-icon">${ico}</span><span class="s-text"><strong>${title}</strong><small>${sub}</small></span><span class="chev">${icon('chevron-right')}</span></summary>
       <div class="setting-body">${body}</div>
     </details>`;
   el.innerHTML = `
-    ${section('appearance', '🎨', 'Appearance', 'Theme, colour and text size', `
+    ${section('appearance', icon('palette'), 'Appearance', 'Theme, colour and text size', `
       <p class="label">Theme</p>${seg('theme', settings.theme, [['system', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']])}
       <p class="label">Colour</p>
       <div class="swatches">${['teal', 'blue', 'violet', 'rose', 'amber', 'slate'].map((a) => `
         <label class="swatch" data-accent="${a}" title="${a}"><input type="radio" name="accent" value="${a}" ${settings.accent === a ? 'checked' : ''}><span></span></label>`).join('')}</div>
       <p class="label">Text size</p>${seg('size', settings.size, [['normal', 'Normal'], ['large', 'Large']])}`)}
-    ${section('reminders', '🔔', 'Reminders', notifyState === 'granted' ? 'Notifications on' : 'Notifications off', `
+    ${section('reminders', icon('bell'), 'Reminders', notifyState === 'granted' ? 'Notifications on' : 'Notifications off', `
       <p class="muted small">Pillpal can notify you when a dose is due while the app is open or in the background. Phones may pause this when it's fully closed.</p>
       ${notifyState === 'granted' ? '<p class="ok-text">Notifications are on.</p>'
         : notifyState === 'denied' ? '<p class="warn-text">Notifications are blocked in your browser settings.</p>'
         : notifyState === 'unsupported' ? '<p class="muted">This browser does not support notifications.</p>'
         : '<button class="btn" data-act="notify">Turn on notifications</button>'}
       <p class="label">Mark a dose as "due soon"</p>${seg('dueSoonMin', settings.dueSoonMin, [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']])}`)}
-    ${section('data', '💾', 'Backup & data', `${counts.active} active · ${counts.completed} completed`, `
+    ${section('data', icon('database-backup'), 'Backup & data', `${counts.active} active · ${counts.completed} completed`, `
       <p class="muted small">Everything is stored only in this browser on this device. Nothing is uploaded. Clearing browser data or uninstalling erases it, so save a backup now and then.</p>
       <p class="muted small" id="persist-status"></p>
       <div class="row">
@@ -492,14 +497,14 @@ function renderSettings() {
         <label class="btn">Restore backup<input id="import" type="file" accept="application/json,.json" hidden></label>
       </div>
       <p class="muted small">${counts.files} prescription file${counts.files === 1 ? '' : 's'} stored.</p>`)}
-    ${section('privacy', '🛡️', 'Privacy & about', 'How your data is handled', `
+    ${section('privacy', icon('shield-check'), 'Privacy & about', 'How your data is handled', `
       <ul class="plain">
         <li>No account, no server, no tracking.</li>
         <li>Prescriptions are read by a text reader that runs on this device.</li>
         <li>Completed prescriptions are locked so your records can't change by accident.</li>
       </ul>
       <p class="muted small">Pillpal is a tracking aid, not medical advice. Always follow your doctor's and pharmacist's instructions.</p>`)}
-    ${section('danger', '⚠️', 'Erase everything', 'The only way to delete data', `
+    ${section('danger', icon('triangle-alert'), 'Erase everything', 'The only way to delete data', `
       <p class="muted small">Deletes all prescriptions, medicines, doses, history and files from this device.</p>
       <button class="btn danger-fill" data-act="erase">Erase everything…</button>`)}`;
   db.requestPersistence().then((ok) => { const p = $('#persist-status'); if (p) p.textContent = ok ? 'Storage is protected from automatic clean-up by the browser.' : ''; });
@@ -522,6 +527,7 @@ function setScreen(screen, detailId) {
   const navKey = screen === 'detail' ? (isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard') : screen;
   for (const b of $$('.bottomnav button')) b.toggleAttribute('aria-current', b.dataset.screen === navKey);
   $('#screen-title').textContent = TITLES[screen];
+  $('#add-btn').hidden = screen === 'settings' || screen === 'detail';
   render();
   window.scrollTo(0, 0);
 }

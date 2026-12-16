@@ -36,6 +36,7 @@ Any static file server works. To install it on a phone, host the folder on any H
 index.html            page and dialogs
 styles.css            styles, light and dark
 src/app.js            UI and events
+src/icons.js          line icons copied from Lucide (ISC licence)
 src/db.js             on-device storage (IndexedDB) and backup
 src/schedule.js       dose timing logic, no DOM
 src/ocr.js            on-device text reading for photos and PDFs

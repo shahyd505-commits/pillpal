@@ -304,3 +304,52 @@ input.needs-check { border-color: var(--warn) !important; box-shadow: 0 0 0 3px 
 }
 #toast.show { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
 #toast button { background: none; border: 0; color: #5eead4; font: inherit; font-weight: 700; cursor: pointer; }
+
+/* ---------- icons (Lucide line icons) ---------- */
+.ico { width: 1.25em; height: 1.25em; flex: none; display: block; }
+.btn .ico { width: 18px; height: 18px; }
+.brand-mark {
+  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: var(--on-brand);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 35%, transparent);
+}
+.brand-mark .ico { width: 20px; height: 20px; transform: rotate(-8deg); }
+.icon-round .ico { width: 24px; height: 24px; stroke-width: 2.4; }
+.bottomnav .ico { width: 24px; height: 24px; stroke-width: 1.8; transition: transform .15s; }
+.bottomnav button[aria-current] .ico { stroke-width: 2.3; transform: translateY(-1px); }
+.bottomnav button:active .ico { transform: scale(.9); }
+.icon-btn .ico { width: 19px; height: 19px; }
+.s-icon { color: var(--brand); }
+.s-icon .ico { width: 21px; height: 21px; }
+.setting[data-section="danger"] .s-icon { color: var(--bad); }
+.setting[data-section="danger"] .s-text strong { color: var(--bad); }
+.chev { display: grid; place-items: center; font-size: inherit; }
+.chev .ico { width: 20px; height: 20px; }
+.back { display: inline-flex; align-items: center; gap: 2px; margin-left: -6px; }
+.back .ico { width: 22px; height: 22px; }
+.lock { display: grid; place-items: center; color: var(--muted); opacity: .8; }
+.lock .ico { width: 17px; height: 17px; }
+.locked-note { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.locked-note .ico { width: 15px; height: 15px; }
+.menu summary { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; }
+.menu summary .ico { width: 20px; height: 20px; }
+.menu[open] summary { background: var(--card-2); color: var(--text); }
+.empty-art { color: var(--brand); }
+.empty-art .ico { width: 44px; height: 44px; stroke-width: 1.6; }
+.next-card small { display: inline-flex; align-items: center; gap: 6px; }
+.next-card small .ico { width: 15px; height: 15px; stroke-width: 2.4; }
+.option-card .ico { width: 24px; height: 24px; }
+.option-card > .ico {
+  box-sizing: content-box; padding: 10px; border-radius: 12px; background: var(--brand-soft); color: var(--brand);
+}
+
+/* ---------- polish ---------- */
+:focus-visible { outline: 2px solid var(--brand-2); outline-offset: 2px; }
+.btn, .chip-btn, .icon-btn, .rx-row, .option-card, .menu summary { transition: background-color .15s, border-color .15s, transform .1s; }
+.icon-btn:hover, .menu summary:hover { background: var(--card-2); color: var(--text); }
+.rx-row:active, .option-card:active { transform: scale(.99); }
+.dose-list .time { font-size: .95rem; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+.topbar { min-height: calc(64px + env(safe-area-inset-top)); }
