@@ -286,3 +286,41 @@ function dedupe(meds) {
     return true;
   });
 }
+
+const CENTRE_RE = /\b(hospital|clinic|medical|centre|center|health|polyclinic|infirmary|dispensary|surgery|healthcare)\b/i;
+const LABEL_STOP = '(?=\\s{2,}|\\s+(?:age|sex|gender|nic|id|date|dob|mrn|reg|no\\.?|dept|ward|phone|tel)\\b|[,;]|$)';
+
+/**
+ * Read the prescription's header details. Each field is '' when not found.
+ * { patient, age, sex, patientId, doctor, centre, date, diagnosis }
+ */
+export function parseDetails(text) {
+  const t = fixOcr(String(text || '')).replace(/\r/g, '\n');
+  const lines = t.split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+  const raw = t.split('\n').map((l) => l.trim());
+  const grab = (re) => { for (const l of raw) { const m = l.match(re); if (m) return m[1].trim(); } return ''; };
+
+  const patient = grab(new RegExp(`(?:patient(?:'s)?\\s*name|patient|name|pt\\.?)\\s*[:\\-]\\s*([A-Za-z][A-Za-z .'\\-]{1,40}?)${LABEL_STOP}`, 'i'));
+  const age = grab(/\bage\s*[:\-]?\s*(\d{1,3})\s*(?:y(?:rs?|ears?)?\b)?/i);
+  const sexRaw = grab(/\b(?:sex|gender)\s*[:\-/]?\s*(male|female|m|f)\b/i);
+  const sex = sexRaw ? (/^m/i.test(sexRaw) ? 'Male' : 'Female') : '';
+  const patientId = grab(/\b(?:nic|id(?:\s*no)?|mrn|hospital\s*no|patient\s*id|file\s*no)\s*[:.\-]?\s*([A-Z]?\d[\dA-Z\-/]{3,})/i);
+  let doctor = grab(/\b(?:doctor|consultant|physician|prescribed by)\s*[:\-]\s*((?:dr\.?\s*)?[A-Za-z][A-Za-z .']{2,40}?)(?=\s{2,}|,|\s+(?:mbbs|md|dept|reg|frcs|mrcp)\b|$)/i)
+    || grab(/\b([Dd][Rr]\.?\s+[A-Z][A-Za-z.' ]{2,40}?)(?=\s{2,}|,|\s+(?:mbbs|md|dept|reg|frcs|mrcp)\b|$)/);
+  doctor = doctor.replace(/\s+(?:mbbs|md|frcs|mrcp|dch|ms|mrcgp|fcps)\b.*$/i, '').replace(/^dr\.?\s*/i, 'Dr. ').replace(/\s+/g, ' ').trim();
+  let centre = '';
+  for (const l of lines.slice(0, 8)) {
+    if (CENTRE_RE.test(l) && !/^(?:dept|department|ward)\b/i.test(l) && !/^(?:patient|name|doctor)\b/i.test(l)) {
+      centre = l.replace(/^dr\.?\s.*?,\s*/i, '').replace(/\s{2,}.*$/, '').replace(/[,.]\s*(?:male'?|hulhumale'?)?\s*$/i, (m) => m).trim();
+      break;
+    }
+  }
+  const date = grab(/\bdate\s*[:\-]?\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4})/i) || grab(/\b(\d{1,2}[/.\-]\d{1,2}[/.\-](?:19|20)\d{2})\b/);
+  const diagnosis = grab(/\b(?:provisional\s+diagnosis|diagnosis|dx|impression|c\/o|complaints?)\s*[:\-]\s*(.{2,80}?)(?=\s{3,}|$)/i);
+  return { patient: tidyName(patient), age, sex, patientId, doctor, centre, date, diagnosis };
+}
+
+function tidyName(s) {
+  return s.replace(/\s+/g, ' ').trim().split(' ')
+    .map((w) => (w.length > 1 && w === w.toUpperCase() ? w[0] + w.slice(1).toLowerCase() : w)).join(' ');
+}

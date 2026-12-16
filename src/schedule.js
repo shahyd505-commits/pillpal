@@ -33,15 +33,15 @@ export function remainingDoses(med, doses) {
 
 /**
  * Status of one medication right now.
- * kind: 'start' (no doses yet), 'waiting', 'due' (within 10 minutes), 'overdue', 'finished'.
+ * kind: 'start' (no doses yet), 'waiting', 'due' (within dueSoonMs), 'overdue', 'finished'.
  */
-export function status(med, doses, now = Date.now()) {
+export function status(med, doses, now = Date.now(), dueSoonMs = 10 * 60 * 1000) {
   if (isCourseFinished(med, doses, now)) return { kind: 'finished', ms: 0 };
   const due = nextDueAt(med, doses);
   if (due === null) return { kind: 'start', ms: 0 };
   const ms = due - now;
   if (ms < 0) return { kind: 'overdue', ms: -ms, dueAt: due };
-  if (ms <= 10 * 60 * 1000) return { kind: 'due', ms, dueAt: due };
+  if (ms <= dueSoonMs) return { kind: 'due', ms, dueAt: due };
   return { kind: 'waiting', ms, dueAt: due };
 }
 

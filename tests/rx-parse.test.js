@@ -155,3 +155,43 @@ test('dosing pattern with a lost dash', () => {
   const [m] = parsePrescription('Augmentin 625 10-1 x54');
   assert.equal(m.intervalHours, 12);
 });
+
+import { parseDetails } from '../src/rx-parse.js';
+
+test('reads header details from a clinic prescription', () => {
+  const d = parseDetails(`Male' City Clinic
+Dr. A. Rasheed, MBBS · Reg No 4471
+Phone 3301234
+Patient: Ali Mohamed   Age: 34   Date: 12/12/2026
+Diagnosis: Acute tonsillitis
+Rx`);
+  assert.equal(d.centre, "Male' City Clinic");
+  assert.equal(d.patient, 'Ali Mohamed');
+  assert.equal(d.age, '34');
+  assert.equal(d.date, '12/12/2026');
+  assert.equal(d.doctor, 'Dr. A. Rasheed');
+  assert.equal(d.diagnosis, 'Acute tonsillitis');
+});
+
+test('reads header details from a hospital printout', () => {
+  const d = parseDetails(`Indira Gandhi Memorial Hospital
+Outpatient Prescription
+Patient: Aishath Nadha   NIC: A123456   Date: 15/12/2026
+Doctor: Dr. Hassan Ali   Dept: General Medicine`);
+  assert.equal(d.centre, 'Indira Gandhi Memorial Hospital');
+  assert.equal(d.patient, 'Aishath Nadha');
+  assert.equal(d.patientId, 'A123456');
+  assert.equal(d.doctor, 'Dr. Hassan Ali');
+  assert.equal(d.diagnosis, '');
+});
+
+test('reads header details from a doctor letterhead', () => {
+  const d = parseDetails(`Dr. Mariyam Shifa MBBS, MD
+ADK Hospital, Male'
+Name: Ibrahim Age 41 14-12-2026
+R/`);
+  assert.equal(d.doctor, 'Dr. Mariyam Shifa');
+  assert.equal(d.centre, "ADK Hospital, Male'");
+  assert.equal(d.patient, 'Ibrahim');
+  assert.equal(d.date, '14-12-2026');
+});

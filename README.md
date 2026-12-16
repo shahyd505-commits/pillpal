@@ -4,16 +4,16 @@ Pillpal is a medication tracker that counts down to your next dose. It runs in t
 
 ## Features
 
-- **Scan a prescription**: take a photo or pick a photo or PDF. Pillpal reads it on the device and fills in each medicine's name, dose, timing (OD, BD, TDS, 1-0-1, every 8 hours…), course length and notes such as "after food". You check and edit everything on a review screen before anything is saved. Anything it couldn't read is highlighted.
-- **Prescriptions**: the scanned or attached file is kept with the medication. View it later from the medication or from Settings.
-- **First doses**: when adding a medication, say whether you are taking it now, took it at an earlier time, or have not started yet.
-- **Dose timers**: each medication shows a live countdown to its next dose. It turns amber when the dose is due within 10 minutes and red when overdue.
-- **Taken now**: one tap records the current time, and the next dose is scheduled from that time, not from the original plan.
-- **Enter time**: log a dose you took earlier. Every logged dose can be undone or deleted from History.
-- **History**: every dose, grouped by day.
-- **Completed courses**: when a course reaches its number of doses or end date, or you mark it complete, it moves to the Completed tab with its dates, doses taken, late doses and full dose list. You can start the same course again from there.
-- **Reminders**: optional notifications when a dose is due, while the app is open or in the background.
-- **Backup**: save a backup file and restore it on this or another device. Nothing is ever uploaded.
+- **Dashboard**: every active prescription, grouped by who it's for, with a live countdown for each medicine and a "Next dose" card. Filter by person.
+- **Scan prescriptions**: take a photo or upload one or more photos or PDFs at once. Pillpal reads them on the device and fills in each medicine's name, dose, timing, course length and notes, plus the patient, medical centre, doctor, date and diagnosis.
+- **Check before saving**: a review screen asks "Is this correct?" for every prescription. Edit anything, say who each prescription is for (Me, Mum, Ali…), and choose whether you've taken the first doses.
+- **Taken now / Enter time**: logs a dose and schedules the next one from when it was actually taken. An accidental tap can be undone for a few seconds.
+- **Edit while active**: medicine details, prescription details and dose times can be corrected until the prescription is completed.
+- **Completing a prescription**: when every medicine's course is finished, a pop-up asks you to mark the prescription complete. You can also complete it yourself from its menu.
+- **Completed**: a list of completed prescriptions. Tap one to see its details, every medicine, doses taken, late doses and the full dose log. Completed prescriptions are locked.
+- **History**: every dose by day, filterable by person. Doses on completed prescriptions are locked.
+- **Settings**: expandable sections for Appearance (automatic, light or dark theme, six colours, text size), Reminders, Backup & data, Privacy, and Erase everything.
+- **No deleting**: records can't be deleted one by one. **Settings → Erase everything** (type ERASE to confirm) is the only way to remove data.
 
 ## Privacy
 

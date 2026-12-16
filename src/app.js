@@ -1,12 +1,42 @@
 import * as db from './db.js';
-import { parsePrescription } from './rx-parse.js';
-import { status, nextDueAt, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished } from './schedule.js';
+import { parsePrescription, parseDetails } from './rx-parse.js';
+import { status, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished } from './schedule.js';
 
-const state = { medications: [], doses: [], prescriptions: [], tab: 'today' };
-const $ = (sel, root = document) => root.querySelector(sel);
-const notified = new Set(); // "medId:dueAt" pairs already notified this session
+// ---------- state ----------
+
+const state = {
+  prescriptions: [],
+  medications: [],
+  doses: [],
+  screen: 'dashboard',
+  detailId: null,
+  person: 'all',
+  drafts: [],
+};
+const snoozed = new Set(); // prescriptions the user said "Not yet" to this session
+const notified = new Set();
+
+const SETTINGS_KEY = 'pillpal-settings';
+const settings = Object.assign(
+  { theme: 'system', accent: 'teal', size: 'normal', dueSoonMin: 10, lastLabel: '' },
+  JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
+);
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  for (const k of ['theme', 'accent', 'size']) document.documentElement.dataset[k] = settings[k];
+  const dark = settings.theme === 'dark' || (settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]').content = dark ? '#0b1312' : getComputedStyle(document.documentElement).getPropertyValue('--brand').trim();
+}
+
+const DETAIL_FIELDS = [
+  ['patient', 'Patient name'], ['age', 'Age'], ['sex', 'Sex'], ['patientId', 'ID / NIC'],
+  ['centre', 'Medical centre'], ['doctor', 'Doctor'], ['date', 'Prescription date'], ['diagnosis', 'Diagnosis'],
+];
 
 // ---------- helpers ----------
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,25 +44,26 @@ function esc(s) {
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const dateTimeFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 function fmtWhen(ms) {
   const d = new Date(ms);
   const today = new Date();
-  return d.toDateString() === today.toDateString() ? `today ${timeFmt.format(d)}` : dateTimeFmt.format(d);
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+  const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return `today ${timeFmt.format(d)}`;
+  if (d.toDateString() === tomorrow.toDateString()) return `tomorrow ${timeFmt.format(d)}`;
+  if (d.toDateString() === yesterday.toDateString()) return `yesterday ${timeFmt.format(d)}`;
+  return dateTimeFmt.format(d);
 }
 
-/** Value for <input type="datetime-local"> in local time. */
 function toLocalInput(ms) {
   const d = new Date(ms);
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 }
-
-function fromLocalInput(value) {
-  return new Date(value).getTime();
-}
+const fromLocalInput = (v) => new Date(v).getTime();
 
 function toast(msg, action) {
   const el = $('#toast');
@@ -48,156 +79,280 @@ function toast(msg, action) {
   toast.t = setTimeout(() => el.classList.remove('show'), action ? 6000 : 3000);
 }
 
-async function load() {
-  [state.medications, state.doses, state.prescriptions] = await Promise.all(db.STORES.map(db.getAll));
+function hue(label) {
+  let h = 0;
+  for (const c of String(label)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function avatar(label, size = '') {
+  const l = label || '?';
+  return `<span class="avatar ${size}" style="--h:${hue(l)}">${esc(l.trim()[0]?.toUpperCase() || '?')}</span>`;
 }
 
-const activeMeds = () => state.medications.filter((m) => m.status !== 'completed').sort((a, b) => a.createdAt - b.createdAt);
-const completedMeds = () => state.medications.filter((m) => m.status === 'completed').sort((a, b) => b.completedAt - a.completedAt);
-const medById = (id) => state.medications.find((m) => m.id === id);
+function everyText(hours) {
+  if (!hours) return '';
+  return hours === 24 ? 'Once a day' : hours === 12 ? 'Twice a day' : hours === 8 ? '3 times a day'
+    : hours === 6 ? '4 times a day' : hours === 168 ? 'Once a week' : `Every ${hours} h`;
+}
+function courseText(hours, doses) {
+  if (!hours) return '';
+  if (!doses) return `${everyText(hours)} · ongoing`;
+  const days = Math.round((doses * hours) / 24);
+  return `${everyText(hours)} · ${doses} doses${days >= 1 ? ` (${days} day${days > 1 ? 's' : ''})` : ''}`;
+}
 
-function scheduleText(med) {
-  const every = med.intervalHours === 24 ? 'once a day' : `every ${med.intervalHours} h`;
-  return [med.dose, every].filter(Boolean).join(' · ');
+const rxById = (id) => state.prescriptions.find((p) => p.id === id);
+const medById = (id) => state.medications.find((m) => m.id === id);
+const medsOf = (rxId) => state.medications.filter((m) => m.prescriptionId === rxId).sort((a, b) => a.createdAt - b.createdAt);
+const activeRx = () => state.prescriptions.filter((p) => p.status !== 'completed').sort((a, b) => a.createdAt - b.createdAt);
+const completedRx = () => state.prescriptions.filter((p) => p.status === 'completed').sort((a, b) => b.completedAt - a.completedAt);
+const isLocked = (rx) => rx?.status === 'completed';
+const people = () => [...new Set(state.prescriptions.map((p) => p.label).filter(Boolean))].sort();
+const dueSoonMs = () => Number(settings.dueSoonMin || 10) * 60000;
+const allFinished = (rx) => { const meds = medsOf(rx.id); return meds.length > 0 && meds.every((m) => isCourseFinished(m, state.doses)); };
+
+// ---------- loading and migration ----------
+
+async function load() {
+  [state.medications, state.doses, state.prescriptions] = await Promise.all(db.STORES.map(db.getAll));
+  await migrate();
+}
+
+/** Earlier versions stored medicines on their own. Give every medicine a prescription. */
+async function migrate() {
+  const meds = new Set();
+  const rxs = new Set();
+  let shared = null;
+  for (const m of state.medications) {
+    let rx = m.prescriptionId && rxById(m.prescriptionId);
+    if (!rx) {
+      if (m.status === 'completed') {
+        rx = { id: db.newId(), createdAt: m.createdAt || Date.now() };
+        state.prescriptions.push(rx);
+      } else {
+        if (!shared) { shared = { id: db.newId(), createdAt: m.createdAt || Date.now() }; state.prescriptions.push(shared); }
+        rx = shared;
+      }
+      m.prescriptionId = rx.id;
+      meds.add(m);
+    }
+  }
+  for (const rx of state.prescriptions) {
+    if (rx.status) continue;
+    const list = medsOf(rx.id);
+    rx.label ||= 'Me';
+    rx.details ||= {};
+    rx.createdAt ||= rx.addedAt || Date.now();
+    if (rx.blob && !rx.fileName) rx.fileName = rx.name;
+    if (list.length && list.every((m) => m.status === 'completed')) {
+      rx.status = 'completed';
+      rx.completedAt = Math.max(...list.map((m) => m.completedAt || 0)) || Date.now();
+      rx.summaries = Object.fromEntries(list.map((m) => [m.id, m.summary || cycleSummary(m, state.doses)]));
+    } else {
+      rx.status = 'active';
+    }
+    rxs.add(rx);
+  }
+  for (const m of state.medications) {
+    if ('status' in m) {
+      delete m.status; delete m.summary; delete m.completedAt; delete m.completedReason;
+      meds.add(m);
+    }
+  }
+  for (const m of meds) await db.put('medications', m);
+  for (const rx of rxs) await db.put('prescriptions', rx);
 }
 
 // ---------- actions ----------
 
 async function logDose(medId, takenAt, source) {
+  const med = medById(medId);
+  if (isLocked(rxById(med.prescriptionId))) return;
   const dose = { id: db.newId(), medId, takenAt, source };
   await db.put('doses', dose);
   state.doses.push(dose);
-  const med = medById(medId);
-  const finished = isCourseFinished(med, state.doses);
-  if (finished) await completeCycle(med, 'Course finished');
   render();
-  toast(`${med.name}: dose logged ${fmtWhen(takenAt)}${finished ? '. Course complete.' : ''}`, {
-    label: 'Undo',
-    run: () => deleteDose(dose.id, true),
-  });
+  toast(`${med.name}: dose logged ${fmtWhen(takenAt)}`, { label: 'Undo', run: () => undoDose(dose.id) });
+  checkCompletion();
 }
 
-async function deleteDose(id, reopen = false) {
+/** Only offered for a few seconds right after logging, to fix an accidental tap. */
+async function undoDose(id) {
   const dose = state.doses.find((d) => d.id === id);
-  if (!dose) return;
+  if (!dose || isLocked(rxById(medById(dose.medId)?.prescriptionId))) return;
   await db.remove('doses', id);
   state.doses = state.doses.filter((d) => d.id !== id);
-  const med = medById(dose.medId);
-  // Undoing the dose that finished a course puts it back on the active list.
-  if (reopen && med?.status === 'completed' && !isCourseFinished(med, state.doses)) {
-    Object.assign(med, { status: 'active', completedAt: null, summary: null, completedReason: null });
-    await db.put('medications', med);
-  }
+  if ($('#complete-dialog').open) $('#complete-dialog').close();
   render();
 }
 
-async function completeCycle(med, reason) {
-  Object.assign(med, { status: 'completed', completedAt: Date.now(), completedReason: reason, summary: cycleSummary(med, state.doses) });
-  await db.put('medications', med);
-}
-
-async function restartCycle(med) {
-  const copy = {
-    ...med,
-    id: db.newId(),
-    status: 'active',
-    createdAt: Date.now(),
-    completedAt: null,
-    completedReason: null,
-    summary: null,
-    endDate: null,
-  };
-  if (med.endDate) copy.totalDoses = med.summary?.dosesTaken || null;
-  await db.put('medications', copy);
-  state.medications.push(copy);
-  setTab('today');
-  toast(`${med.name} started again as a new course`);
-}
-
-async function deleteMedication(med) {
-  if (!confirm(`Delete ${med.name} and all of its dose history?`)) return;
-  for (const d of dosesFor(med.id, state.doses)) await db.remove('doses', d.id);
-  await db.remove('medications', med.id);
-  state.doses = state.doses.filter((d) => d.medId !== med.id);
-  state.medications = state.medications.filter((m) => m.id !== med.id);
+async function editDoseTime(doseId, takenAt) {
+  const dose = state.doses.find((d) => d.id === doseId);
+  if (!dose || isLocked(rxById(medById(dose.medId)?.prescriptionId))) return;
+  Object.assign(dose, { takenAt, editedAt: Date.now() });
+  await db.put('doses', dose);
   render();
+  toast('Dose time updated');
 }
 
-// ---------- rendering ----------
+async function completePrescription(rx) {
+  rx.status = 'completed';
+  rx.completedAt = Date.now();
+  rx.summaries = Object.fromEntries(medsOf(rx.id).map((m) => [m.id, cycleSummary(m, state.doses)]));
+  await db.put('prescriptions', rx);
+  if (state.screen === 'detail' && state.detailId === rx.id) setScreen('completed');
+  else render();
+  toast(`${rx.label}'s prescription moved to Completed`);
+}
 
-function renderToday() {
-  const meds = activeMeds();
-  const el = $('#tab-today');
-  if (!meds.length) {
+let completing = null;
+function askComplete(rx, manual = false) {
+  if (anyDialogOpen()) return;
+  completing = rx;
+  const done = allFinished(rx);
+  const meds = medsOf(rx.id);
+  $('#complete-title').textContent = done ? 'Prescription finished' : 'Complete this prescription?';
+  $('#complete-text').textContent = done
+    ? `All ${meds.length} medicine${meds.length > 1 ? 's' : ''} on ${rx.label}'s prescription${rx.details?.centre ? ` from ${rx.details.centre}` : ''} ${meds.length > 1 ? 'have' : 'has'} been taken. Mark it complete?`
+    : `Some medicines on ${rx.label}'s prescription still have doses left${meds.some((m) => !m.totalDoses) ? ' or are ongoing' : ''}. Mark it complete anyway?`;
+  $('#complete-later').textContent = manual ? 'Cancel' : 'Not yet';
+  $('#complete-dialog').showModal();
+}
+
+const anyDialogOpen = () => $$('dialog').some((d) => d.open);
+
+function checkCompletion() {
+  const rx = activeRx().find((p) => !snoozed.has(p.id) && allFinished(p));
+  if (rx) setTimeout(() => askComplete(rx), 400);
+}
+
+// ---------- rendering: dashboard ----------
+
+function personFilter(list) {
+  const names = [...new Set(list.map((p) => p.label))].sort();
+  if (names.length < 2) return '';
+  return `<div class="chips">${['all', ...names].map((n) => `
+    <button class="chip-btn" data-act="person" data-person="${esc(n)}" aria-pressed="${state.person === n}">
+      ${n === 'all' ? 'Everyone' : `${avatar(n, 'xs')}${esc(n)}`}</button>`).join('')}</div>`;
+}
+const byPerson = (rx) => state.person === 'all' || rx.label === state.person;
+
+function renderDashboard() {
+  const el = $('#screen-dashboard');
+  const list = activeRx();
+  if (!list.length) {
     el.innerHTML = `<div class="empty">
-      <p><strong>No active medications.</strong></p>
-      <p class="muted">Scan a prescription and Pillpal will fill in the medicines for you to check, then count down to each next dose.</p>
-      <div class="row center"><button class="btn primary" data-act="scan">Scan prescription</button><button class="btn" data-act="add">Add manually</button></div>
+      <div class="empty-art">💊</div>
+      <h2>No active prescriptions</h2>
+      <p class="muted">Scan a prescription and Pillpal fills in the medicines for you to check, then counts down to every dose.</p>
+      <button class="btn primary big" data-act="open-add">Add a prescription</button>
     </div>`;
     return;
   }
-  el.innerHTML = meds.map(medCard).join('');
+  if (state.person !== 'all' && !list.some((p) => p.label === state.person)) state.person = 'all';
+  el.innerHTML = `
+    <div class="next-card" id="next-card"></div>
+    ${personFilter(list)}
+    ${list.filter(byPerson).map(rxGroup).join('')}`;
+}
+
+function rxGroup(rx) {
+  const d = rx.details || {};
+  const meds = medsOf(rx.id);
+  const sub = [d.centre, d.date || shortDate.format(new Date(rx.createdAt))].filter(Boolean).join(' · ');
+  return `<article class="rx-group" data-rx="${rx.id}">
+    <header class="rx-head">
+      <button class="rx-title" data-act="detail">
+        ${avatar(rx.label)}
+        <span><strong>${esc(rx.label)}</strong><small>${esc(sub)}</small>${d.diagnosis ? `<small class="dx">${esc(d.diagnosis)}</small>` : ''}</span>
+      </button>
+      <details class="menu">
+        <summary aria-label="Prescription options">⋯</summary>
+        <div>
+          <button data-act="detail">View details</button>
+          <button data-act="edit-rx">Edit details</button>
+          ${rx.blob ? '<button data-act="file">View prescription file</button>' : ''}
+          <button data-act="complete">Mark prescription complete</button>
+        </div>
+      </details>
+    </header>
+    ${allFinished(rx) ? '<button class="finish-banner" data-act="complete">All medicines finished · Mark prescription complete</button>' : ''}
+    <div class="med-list">${meds.map(medCard).join('')}</div>
+  </article>`;
 }
 
 function medCard(med) {
   const last = lastDose(med.id, state.doses);
   const left = remainingDoses(med, state.doses);
-  const rx = med.prescriptionId ? state.prescriptions.find((p) => p.id === med.prescriptionId) : null;
+  const finished = isCourseFinished(med, state.doses);
   const meta = [
-    last ? `Last taken ${fmtWhen(last.takenAt)}` : 'No doses yet',
-    left !== null ? `${left} of ${med.totalDoses} doses left` : med.endDate ? `Until ${shortDate.format(new Date(med.endDate + 'T00:00'))}` : 'Ongoing',
+    last ? `Last ${fmtWhen(last.takenAt)}` : 'Not started',
+    left !== null ? `${left} of ${med.totalDoses} left` : med.endDate ? `Until ${shortDate.format(new Date(med.endDate + 'T00:00'))}` : 'Ongoing',
   ];
-  return `<article class="card med" data-med="${med.id}">
-    <div class="med-head">
-      <div>
-        <h2>${esc(med.name)}</h2>
-        <p class="muted">${esc(scheduleText(med))}</p>
+  return `<div class="med ${finished ? 'is-finished' : ''}" data-med="${med.id}">
+    <div class="med-top">
+      <div class="med-name">
+        <strong>${esc(med.name)}</strong>
+        <small>${esc([med.dose, everyText(med.intervalHours)].filter(Boolean).join(' · '))}</small>
+        ${med.notes ? `<small class="note">${esc(med.notes)}</small>` : ''}
       </div>
-      <details class="menu">
-        <summary aria-label="More options">⋯</summary>
-        <div>
-          <button data-act="edit">Edit</button>
-          ${rx ? '<button data-act="rx">View prescription</button>' : ''}
-          <button data-act="complete">Mark course complete</button>
-          <button data-act="delete" class="danger-text">Delete</button>
-        </div>
-      </details>
+      <div class="timer" data-timer="${med.id}"></div>
     </div>
-    <div class="timer" data-timer="${med.id}"></div>
-    ${med.notes ? `<p class="notes">${esc(med.notes)}</p>` : ''}
-    <p class="meta">${meta.map(esc).join(' · ')}</p>
-    <div class="row">
-      <button class="btn primary big" data-act="take">Taken now</button>
-      <button class="btn" data-act="manual">Enter time</button>
+    ${left !== null ? `<div class="progress"><span style="width:${Math.round(((med.totalDoses - left) / med.totalDoses) * 100)}%"></span></div>` : ''}
+    <div class="med-foot">
+      <span class="muted small">${esc(meta.join(' · '))}</span>
+      <span class="med-actions">
+        <button class="icon-btn" data-act="edit-med" aria-label="Edit ${esc(med.name)}">
+          <svg viewBox="0 0 24 24"><path d="M5 19h4l10-10-4-4L5 15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+        ${finished ? '<span class="badge">Finished</span>' : `
+        <button class="btn small-btn" data-act="manual-dose">Enter time</button>
+        <button class="btn primary small-btn" data-act="take">Taken now</button>`}
+      </span>
     </div>
-  </article>`;
+  </div>`;
 }
 
-/** Updates countdowns every second without re-rendering the cards. */
 function tick() {
   const now = Date.now();
-  for (const med of activeMeds()) {
-    const s = status(med, state.doses, now);
-    const el = document.querySelector(`[data-timer="${med.id}"]`);
-    if (el) {
-      el.className = `timer ${s.kind}`;
-      if (s.kind === 'start') el.innerHTML = `<span class="label">Take your first dose</span>`;
-      else if (s.kind === 'finished') el.innerHTML = `<span class="label">Course finished</span>`;
-      else {
-        const label = s.kind === 'overdue' ? 'Overdue by' : 'Next dose in';
-        el.innerHTML = `<span class="label">${label}</span><span class="count">${formatDuration(s.ms)}</span><span class="due">Due ${fmtWhen(s.dueAt)}</span>`;
+  let next = null;
+  let overdue = 0;
+  for (const rx of activeRx()) {
+    for (const med of medsOf(rx.id)) {
+      const s = status(med, state.doses, now, dueSoonMs());
+      const el = document.querySelector(`[data-timer="${med.id}"]`);
+      if (el) {
+        el.className = `timer ${s.kind}`;
+        el.innerHTML = s.kind === 'start' ? '<b>Start</b><small>first dose</small>'
+          : s.kind === 'finished' ? '<b>Done</b><small>course</small>'
+          : `<b>${formatDuration(s.ms)}</b><small>${s.kind === 'overdue' ? 'overdue' : `due ${timeFmt.format(new Date(s.dueAt))}`}</small>`;
       }
+      if (s.kind === 'overdue' && byPerson(rx)) overdue++;
+      if (['waiting', 'due', 'overdue'].includes(s.kind) && byPerson(rx) && (!next || s.dueAt < next.s.dueAt)) next = { med, rx, s };
+      if ((s.kind === 'due' || s.kind === 'overdue') && s.dueAt <= now) notifyDue(med, rx, s.dueAt);
     }
-    if ((s.kind === 'due' || s.kind === 'overdue') && s.dueAt <= now) notifyDue(med, s.dueAt);
-    if (s.kind === 'finished') completeCycle(med, 'Course end date reached').then(render);
+  }
+  const card = $('#next-card');
+  if (card) {
+    card.className = `next-card ${next?.s.kind || ''}`;
+    card.innerHTML = next
+      ? `<small>${next.s.kind === 'overdue' ? 'Overdue' : 'Next dose'}</small>
+         <div class="next-main"><b>${next.s.kind === 'overdue' ? `${formatDuration(next.s.ms)} late` : formatDuration(next.s.ms)}</b>
+         <span>${esc(next.med.name)} for ${esc(next.rx.label)} · ${esc(fmtWhen(next.s.dueAt))}</span></div>
+         ${overdue > 1 ? `<small>${overdue} doses overdue</small>` : ''}`
+      : '<small>Next dose</small><div class="next-main"><span>Tap “Taken now” when you take the first dose of each medicine.</span></div>';
   }
 }
 
+// ---------- rendering: history ----------
+
 function renderHistory() {
-  const el = $('#tab-history');
-  const doses = state.doses.slice().sort((a, b) => b.takenAt - a.takenAt);
+  const el = $('#screen-history');
+  const doses = state.doses
+    .filter((d) => { const m = medById(d.medId); const rx = m && rxById(m.prescriptionId); return rx && byPerson(rx); })
+    .sort((a, b) => b.takenAt - a.takenAt);
+  const filter = personFilter(state.prescriptions);
   if (!doses.length) {
-    el.innerHTML = `<div class="empty"><p class="muted">Doses you take will be listed here.</p></div>`;
+    el.innerHTML = `${filter}<div class="empty"><div class="empty-art">🕑</div><p class="muted">Every dose you take is recorded here.</p></div>`;
     return;
   }
   const groups = new Map();
@@ -206,261 +361,298 @@ function renderHistory() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(d);
   }
-  el.innerHTML = [...groups].map(([day, list]) => `
+  el.innerHTML = `${filter}<p class="muted small pad">You can correct dose times while a prescription is active. Completed prescriptions are locked.</p>
+    ${[...groups].map(([day, list]) => `
     <div class="card">
       <h3>${esc(day)}</h3>
       <ul class="dose-list">${list.map((d) => {
         const med = medById(d.medId);
-        return `<li>
+        const rx = rxById(med.prescriptionId);
+        const locked = isLocked(rx);
+        return `<li data-dose="${d.id}">
           <span class="time">${timeFmt.format(new Date(d.takenAt))}</span>
-          <span class="name">${esc(med?.name || 'Deleted medication')}${med?.dose ? ` <span class="muted">${esc(med.dose)}</span>` : ''}</span>
-          ${d.source === 'manual' ? '<span class="tag">entered</span>' : ''}
-          ${med?.status === 'completed' ? '<span class="tag">completed course</span>' : ''}
-          <button class="icon-btn" data-del-dose="${d.id}" aria-label="Delete this dose">✕</button>
+          ${avatar(rx.label, 'xs')}
+          <span class="name">${esc(med.name)}<small>${esc(rx.label)}${d.source === 'manual' ? ' · entered' : ''}${d.editedAt ? ' · edited' : ''}</small></span>
+          ${locked ? '<span class="lock" title="Completed prescription" aria-label="Locked">🔒</span>'
+            : `<button class="icon-btn" data-act="edit-dose" aria-label="Change time">
+                <svg viewBox="0 0 24 24"><path d="M5 19h4l10-10-4-4L5 15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>`}
         </li>`;
       }).join('')}</ul>
-    </div>`).join('');
+    </div>`).join('')}`;
 }
 
-function renderCycles() {
-  const el = $('#tab-cycles');
-  const meds = completedMeds();
-  if (!meds.length) {
-    el.innerHTML = `<div class="empty"><p class="muted">When a course of medication ends, it is saved here so you can look it up later.</p></div>`;
-    return;
-  }
-  el.innerHTML = meds.map((med) => {
-    const s = med.summary || cycleSummary(med, state.doses);
-    const doses = dosesFor(med.id, state.doses).slice().reverse();
-    const range = s.firstDoseAt ? `${shortDate.format(new Date(s.firstDoseAt))} to ${shortDate.format(new Date(s.lastDoseAt))}` : 'No doses recorded';
-    const rx = med.prescriptionId && state.prescriptions.find((p) => p.id === med.prescriptionId);
-    return `<article class="card cycle" data-med="${med.id}">
-      <h2>${esc(med.name)}</h2>
-      <p class="muted">${esc(scheduleText(med))}</p>
-      <dl class="stats">
-        <div><dt>Dates</dt><dd>${esc(range)}</dd></div>
-        <div><dt>Doses taken</dt><dd>${s.dosesTaken}${s.plannedDoses ? ` of ${s.plannedDoses}` : ''}</dd></div>
-        <div><dt>Late doses</dt><dd>${s.lateDoses}</dd></div>
-        <div><dt>Ended</dt><dd>${esc(med.completedReason || 'Marked complete')}</dd></div>
-      </dl>
-      ${med.notes ? `<p class="notes">${esc(med.notes)}</p>` : ''}
-      <details><summary>All doses</summary>
-        <ol class="dose-list numbered">${doses.map((d) => `<li>${esc(dateTimeFmt.format(new Date(d.takenAt)))}</li>`).join('')}</ol>
-      </details>
-      <div class="row">
-        ${rx ? '<button class="btn" data-act="rx">View prescription</button>' : ''}
-        <button class="btn" data-act="restart">Start again</button>
-        <button class="btn danger" data-act="delete">Delete</button>
-      </div>
-    </article>`;
-  }).join('');
-}
+// ---------- rendering: completed and detail ----------
 
-function renderPrescriptions() {
-  const el = $('#prescription-list');
-  if (!state.prescriptions.length) {
-    el.innerHTML = '<p class="muted">No prescriptions uploaded yet.</p>';
+function renderCompleted() {
+  const el = $('#screen-completed');
+  const list = completedRx();
+  if (!list.length) {
+    el.innerHTML = `<div class="empty"><div class="empty-art">📋</div><h2>Nothing completed yet</h2>
+      <p class="muted">When a prescription's course ends, mark it complete and it's kept here to look up later.</p></div>`;
     return;
   }
-  el.innerHTML = `<ul class="rx-list">${state.prescriptions.sort((a, b) => b.addedAt - a.addedAt).map((p) => {
-    const used = state.medications.filter((m) => m.prescriptionId === p.id).map((m) => m.name);
-    return `<li data-rx="${p.id}">
-      <button class="link" data-act="view-rx">${esc(p.name)}</button>
-      <span class="muted">${esc(shortDate.format(new Date(p.addedAt)))}${used.length ? ' · ' + esc(used.join(', ')) : ''}</span>
-      <button class="icon-btn" data-act="del-rx" aria-label="Delete prescription">✕</button>
-    </li>`;
+  if (state.person !== 'all' && !list.some((p) => p.label === state.person)) state.person = 'all';
+  el.innerHTML = `${personFilter(list)}<ul class="rx-list">${list.filter(byPerson).map((rx) => {
+    const d = rx.details || {};
+    const meds = medsOf(rx.id);
+    const sums = meds.map((m) => rx.summaries?.[m.id] || cycleSummary(m, state.doses));
+    const first = Math.min(...sums.map((s) => s.firstDoseAt || Infinity));
+    const range = Number.isFinite(first) ? `${shortDate.format(new Date(first))} – ${shortDate.format(new Date(rx.completedAt))}` : shortDate.format(new Date(rx.completedAt));
+    return `<li><button class="rx-row" data-act="detail" data-rx="${rx.id}">
+      ${avatar(rx.label)}
+      <span class="rx-row-main">
+        <strong>${esc(rx.label)}${d.diagnosis ? ` · ${esc(d.diagnosis)}` : ''}</strong>
+        <small>${esc(meds.map((m) => m.name).join(', '))}</small>
+        <small>${esc([d.centre, range].filter(Boolean).join(' · '))}</small>
+      </span>
+      <span class="chev">›</span>
+    </button></li>`;
   }).join('')}</ul>`;
 }
 
+function renderDetail() {
+  const el = $('#screen-detail');
+  const rx = rxById(state.detailId);
+  if (!rx) { state.screen = 'dashboard'; return renderDashboard(); }
+  const d = rx.details || {};
+  const locked = isLocked(rx);
+  const meds = medsOf(rx.id);
+  const info = DETAIL_FIELDS.filter(([k]) => d[k]).map(([k, label]) => `<div><dt>${label}</dt><dd>${esc(d[k])}</dd></div>`).join('');
+  el.dataset.rx = rx.id;
+  el.innerHTML = `
+    <button class="back" data-act="back">‹ Back</button>
+    <div class="detail-head">
+      ${avatar(rx.label, 'lg')}
+      <div><h2>${esc(rx.label)}</h2>
+        <span class="status ${locked ? 'done' : 'active'}">${locked ? `Completed ${shortDate.format(new Date(rx.completedAt))}` : 'Active'}</span></div>
+    </div>
+    <div class="card">
+      <h3>Prescription</h3>
+      ${info ? `<dl class="info">${info}</dl>` : '<p class="muted">No patient or medical centre details yet.</p>'}
+      <div class="row">
+        ${rx.blob ? '<button class="btn small-btn" data-act="file">View prescription file</button>' : ''}
+        ${locked ? '' : '<button class="btn small-btn" data-act="edit-rx">Edit details</button>'}
+      </div>
+    </div>
+    <h3 class="section-title">Medicines</h3>
+    ${meds.map((m) => {
+      const s = (locked && rx.summaries?.[m.id]) || cycleSummary(m, state.doses);
+      const doses = dosesFor(m.id, state.doses).slice().reverse();
+      return `<div class="card med-detail">
+        <strong>${esc(m.name)}</strong>
+        <small class="muted">${esc([m.dose, courseText(m.intervalHours, m.totalDoses)].filter(Boolean).join(' · '))}</small>
+        ${m.notes ? `<small class="note">${esc(m.notes)}</small>` : ''}
+        <dl class="stats">
+          <div><dt>Doses taken</dt><dd>${s.dosesTaken}${m.totalDoses ? ` of ${m.totalDoses}` : ''}</dd></div>
+          <div><dt>Late doses</dt><dd>${s.lateDoses}</dd></div>
+          <div><dt>First dose</dt><dd>${s.firstDoseAt ? esc(shortDate.format(new Date(s.firstDoseAt))) : '–'}</dd></div>
+          <div><dt>Last dose</dt><dd>${s.lastDoseAt ? esc(shortDate.format(new Date(s.lastDoseAt))) : '–'}</dd></div>
+        </dl>
+        ${doses.length ? `<details><summary>All ${doses.length} doses</summary>
+          <ol class="dose-ol">${doses.map((x) => `<li>${esc(dateTimeFmt.format(new Date(x.takenAt)))}${x.editedAt ? ' <small class="muted">(edited)</small>' : ''}</li>`).join('')}</ol></details>` : ''}
+      </div>`;
+    }).join('')}
+    ${locked ? '<p class="muted small center">🔒 Completed prescriptions are kept as a record and can’t be changed.</p>'
+      : '<button class="btn primary big wide-btn" data-act="complete">Mark prescription complete</button>'}`;
+}
+
+// ---------- rendering: settings ----------
+
+function renderSettings() {
+  const el = $('#screen-settings');
+  const open = new Set($$('#screen-settings details[open]').map((d) => d.dataset.section));
+  const seg = (name, value, options) => `<div class="segmented">${options.map(([v, label]) => `
+    <label><input type="radio" name="${name}" value="${v}" ${String(value) === String(v) ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>`;
+  const notifyState = !('Notification' in window) ? 'unsupported' : Notification.permission;
+  const counts = { active: activeRx().length, completed: completedRx().length, files: state.prescriptions.filter((p) => p.blob).length };
+  const section = (key, icon, title, sub, body) => `
+    <details class="setting" data-section="${key}" ${open.has(key) ? 'open' : ''}>
+      <summary><span class="s-icon">${icon}</span><span class="s-text"><strong>${title}</strong><small>${sub}</small></span><span class="chev">›</span></summary>
+      <div class="setting-body">${body}</div>
+    </details>`;
+  el.innerHTML = `
+    ${section('appearance', '🎨', 'Appearance', 'Theme, colour and text size', `
+      <p class="label">Theme</p>${seg('theme', settings.theme, [['system', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']])}
+      <p class="label">Colour</p>
+      <div class="swatches">${['teal', 'blue', 'violet', 'rose', 'amber', 'slate'].map((a) => `
+        <label class="swatch" data-accent="${a}" title="${a}"><input type="radio" name="accent" value="${a}" ${settings.accent === a ? 'checked' : ''}><span></span></label>`).join('')}</div>
+      <p class="label">Text size</p>${seg('size', settings.size, [['normal', 'Normal'], ['large', 'Large']])}`)}
+    ${section('reminders', '🔔', 'Reminders', notifyState === 'granted' ? 'Notifications on' : 'Notifications off', `
+      <p class="muted small">Pillpal can notify you when a dose is due while the app is open or in the background. Phones may pause this when it's fully closed.</p>
+      ${notifyState === 'granted' ? '<p class="ok-text">Notifications are on.</p>'
+        : notifyState === 'denied' ? '<p class="warn-text">Notifications are blocked in your browser settings.</p>'
+        : notifyState === 'unsupported' ? '<p class="muted">This browser does not support notifications.</p>'
+        : '<button class="btn" data-act="notify">Turn on notifications</button>'}
+      <p class="label">Mark a dose as "due soon"</p>${seg('dueSoonMin', settings.dueSoonMin, [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']])}`)}
+    ${section('data', '💾', 'Backup & data', `${counts.active} active · ${counts.completed} completed`, `
+      <p class="muted small">Everything is stored only in this browser on this device. Nothing is uploaded. Clearing browser data or uninstalling erases it, so save a backup now and then.</p>
+      <p class="muted small" id="persist-status"></p>
+      <div class="row">
+        <button class="btn" data-act="export">Save backup file</button>
+        <label class="btn">Restore backup<input id="import" type="file" accept="application/json,.json" hidden></label>
+      </div>
+      <p class="muted small">${counts.files} prescription file${counts.files === 1 ? '' : 's'} stored.</p>`)}
+    ${section('privacy', '🛡️', 'Privacy & about', 'How your data is handled', `
+      <ul class="plain">
+        <li>No account, no server, no tracking.</li>
+        <li>Prescriptions are read by a text reader that runs on this device.</li>
+        <li>Completed prescriptions are locked so your records can't change by accident.</li>
+      </ul>
+      <p class="muted small">Pillpal is a tracking aid, not medical advice. Always follow your doctor's and pharmacist's instructions.</p>`)}
+    ${section('danger', '⚠️', 'Erase everything', 'The only way to delete data', `
+      <p class="muted small">Deletes all prescriptions, medicines, doses, history and files from this device.</p>
+      <button class="btn danger-fill" data-act="erase">Erase everything…</button>`)}`;
+  db.requestPersistence().then((ok) => { const p = $('#persist-status'); if (p) p.textContent = ok ? 'Storage is protected from automatic clean-up by the browser.' : ''; });
+}
+
+// ---------- screens ----------
+
+const TITLES = { dashboard: 'Pillpal', history: 'History', completed: 'Completed', settings: 'Settings', detail: 'Prescription' };
+
 function render() {
-  renderToday();
-  renderHistory();
-  renderCycles();
-  renderPrescriptions();
+  $('#people-list').innerHTML = people().map((p) => `<option value="${esc(p)}">`).join('');
+  ({ dashboard: renderDashboard, history: renderHistory, completed: renderCompleted, settings: renderSettings, detail: renderDetail })[state.screen]();
   tick();
 }
 
-function setTab(tab) {
-  state.tab = tab;
-  for (const b of document.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
-  for (const p of document.querySelectorAll('.tab-panel')) p.hidden = p.id !== `tab-${tab}`;
+function setScreen(screen, detailId) {
+  state.screen = screen;
+  if (detailId) state.detailId = detailId;
+  for (const s of $$('.screen')) s.hidden = s.id !== `screen-${screen}`;
+  const navKey = screen === 'detail' ? (isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard') : screen;
+  for (const b of $$('.bottomnav button')) b.toggleAttribute('aria-current', b.dataset.screen === navKey);
+  $('#screen-title').textContent = TITLES[screen];
   render();
+  window.scrollTo(0, 0);
 }
 
-// ---------- dialogs ----------
+// ---------- add: scanning and review ----------
 
-function openMedDialog(med) {
-  const form = $('#med-form');
-  form.reset();
-  const sel = form.prescriptionId;
-  sel.innerHTML = '<option value="">None</option>' + state.prescriptions
-    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  $('#med-dialog-title').textContent = med ? `Edit ${med.name}` : 'Add medication';
-  $('#first-dose-fields').hidden = !!med;
-  form.firstDoseAt.value = toLocalInput(Date.now());
-  if (med) {
-    form.id.value = med.id;
-    form.name.value = med.name;
-    form.dose.value = med.dose || '';
-    form.intervalHours.value = med.intervalHours;
-    form.totalDoses.value = med.totalDoses || '';
-    form.endDate.value = med.endDate || '';
-    form.lengthType.value = med.totalDoses ? 'doses' : med.endDate ? 'date' : 'ongoing';
-    sel.value = med.prescriptionId || '';
-    form.notes.value = med.notes || '';
-  } else {
-    form.id.value = '';
+let draftSeq = 0;
+function newDraft(extra = {}) {
+  return { key: ++draftSeq, file: null, url: null, text: '', details: {}, meds: [], error: '', label: settings.lastLabel || '', ...extra };
+}
+
+async function scanFiles(files) {
+  files = [...files].filter(Boolean);
+  if (!files.length) return;
+  $('#add-sheet').close();
+  const dlg = $('#reading-dialog');
+  dlg.showModal();
+  let reader;
+  try { ({ readPrescription: reader } = await import('./ocr.js')); } catch (e) { reader = () => { throw e; }; }
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    $('#reading-file').textContent = files.length > 1 ? `Prescription ${i + 1} of ${files.length}` : (file.name || 'Photo');
+    const draft = newDraft({ file, url: URL.createObjectURL(file) });
+    try {
+      draft.text = await reader(file, (p, label) => {
+        $('#reading-progress').value = (i + p) / files.length;
+        $('#reading-label').textContent = `${label} · ${Math.round(p * 100)}%`;
+      });
+    } catch (err) {
+      console.error(err);
+      draft.error = err.message || 'Could not read this file';
+    }
+    draft.meds = parsePrescription(draft.text);
+    draft.details = parseDetails(draft.text);
+    if (draft.details.patient) draft.label = matchPerson(draft.details.patient);
+    state.drafts.push(draft);
   }
-  $('#med-dialog').showModal();
-  form.name.focus();
+  dlg.close();
+  openReview();
 }
 
-async function saveMedFromForm(form) {
-  const f = form.elements;
-  const existing = f.id.value ? medById(f.id.value) : null;
-  let prescriptionId = f.prescriptionId.value || null;
-  const lengthType = f.lengthType.value;
-  const med = {
-    ...(existing || { id: db.newId(), status: 'active', createdAt: Date.now() }),
-    name: f.name.value.trim(),
-    dose: f.dose.value.trim(),
-    intervalHours: Number(f.intervalHours.value),
-    totalDoses: lengthType === 'doses' && f.totalDoses.value ? Number(f.totalDoses.value) : null,
-    endDate: lengthType === 'date' && f.endDate.value ? f.endDate.value : null,
-    prescriptionId,
-    notes: f.notes.value.trim(),
-  };
-  await db.put('medications', med);
-  if (existing) Object.assign(existing, med);
-  else state.medications.push(med);
-
-  if (!existing) {
-    const first = f.firstDose.value;
-    if (first === 'now') await logDose(med.id, Date.now(), 'button');
-    else if (first === 'at' && f.firstDoseAt.value) await logDose(med.id, fromLocalInput(f.firstDoseAt.value), 'manual');
-  }
-  setTab('today');
+/** Reuse an existing label when the patient name matches one. */
+function matchPerson(name) {
+  const n = name.toLowerCase();
+  return people().find((p) => { const q = p.toLowerCase(); return q === n || n.startsWith(q + ' ') || q.startsWith(n + ' '); }) || name.split(' ')[0];
 }
 
-function openDoseDialog(med) {
-  const form = $('#dose-form');
-  form.medId.value = med.id;
-  form.takenAt.value = toLocalInput(Date.now());
-  form.takenAt.max = toLocalInput(Date.now() + 60000);
-  $('#dose-dialog-med').textContent = `${med.name}${med.dose ? ' · ' + med.dose : ''}`;
-  $('#dose-dialog').showModal();
+function openReview() {
+  renderReview();
+  if (!$('#review-dialog').open) $('#review-dialog').showModal();
 }
 
-let rxUrl;
-function showPrescription(id) {
-  const rx = state.prescriptions.find((p) => p.id === id);
-  if (!rx?.blob) return toast('Prescription file not found');
-  if (rxUrl) URL.revokeObjectURL(rxUrl);
-  rxUrl = URL.createObjectURL(rx.blob);
-  $('#rx-title').textContent = rx.name;
-  $('#rx-body').innerHTML = rx.type === 'application/pdf'
-    ? `<p><a class="btn" href="${rxUrl}" target="_blank" rel="noopener">Open PDF</a></p>`
-    : `<img src="${rxUrl}" alt="Prescription ${esc(rx.name)}">`;
-  $('#rx-dialog').showModal();
+function renderReview() {
+  const n = state.drafts.length;
+  const found = state.drafts.reduce((s, d) => s + d.meds.length, 0);
+  $('#review-summary').textContent = n === 1
+    ? (found ? `Pillpal found ${found} medicine${found > 1 ? 's' : ''}. Check them against your prescription, say who it's for, then confirm.` : 'Say who this is for and add the medicines.')
+    : `${n} prescriptions, ${found} medicines found. Check each one and say who it's for.`;
+  const wrap = $('#review-groups');
+  wrap.innerHTML = '';
+  state.drafts.forEach((d, i) => wrap.append(draftSection(d, i, n)));
+  updateConfirm();
 }
 
-// ---------- scan a prescription ----------
-
-const scan = { file: null, url: null, running: false };
-
-function scanStep(step) {
-  for (const el of document.querySelectorAll('#scan-dialog [data-step]')) el.hidden = el.dataset.step !== step;
+function draftSection(draft, i, n) {
+  const sec = document.createElement('section');
+  sec.className = 'draft';
+  sec.dataset.key = draft.key;
+  const d = draft.details;
+  const readBits = [
+    d.patient && `Patient: ${d.patient}${d.age ? `, ${d.age}` : ''}${d.sex ? `, ${d.sex}` : ''}${d.patientId ? ` (${d.patientId})` : ''}`,
+    d.centre, d.doctor, d.date, d.diagnosis && `Diagnosis: ${d.diagnosis}`,
+  ].filter(Boolean);
+  sec.innerHTML = `
+    <header class="draft-head">
+      <h3>${n > 1 ? `Prescription ${i + 1}` : 'Prescription'}</h3>
+      ${n > 1 ? '<button type="button" class="link danger-text" data-draft-remove>Don\'t add</button>' : ''}
+    </header>
+    <div class="draft-top">
+      ${draft.file ? `<button type="button" class="thumb" data-draft-view aria-label="View prescription">${draft.file.type === 'application/pdf' ? '<span class="pdf">PDF</span>' : `<img src="${draft.url}" alt="">`}</button>` : ''}
+      <label class="for-field">Who is this for?
+        <input name="label" list="people-list" required placeholder="e.g. Me, Mum, Ali" value="${esc(draft.label)}" autocomplete="off">
+      </label>
+    </div>
+    ${readBits.length ? `<div class="read-details"><small class="muted">Read from the prescription</small><p>${readBits.map(esc).join('<br>')}</p></div>` : ''}
+    <details class="detail-edit"><summary>${readBits.length ? 'Edit these details' : 'Add patient, medical centre and diagnosis'}</summary>
+      <div class="two">${DETAIL_FIELDS.map(([k, label]) => `<label>${label}<input data-detail="${k}" value="${esc(d[k] || '')}"></label>`).join('')}</div>
+    </details>
+    ${draft.file && !draft.meds.length ? `<div class="check-note">
+      <strong>Couldn't read any medicines${draft.error ? `: ${esc(draft.error)}` : ''}.</strong>
+      The photo may be blurry, dark, tilted or handwritten. Type them below, or tap "Don't add" and try a clearer photo.
+      <details><summary>Text Pillpal read</summary><pre>${esc(draft.text.trim() || '(none)')}</pre></details></div>` : ''}
+    <h4 class="sub-title">Medicines</h4>
+    <ul class="scan-list"></ul>
+    <button type="button" class="btn small-btn" data-draft-addmed>+ Add a medicine${draft.meds.length ? ' it missed' : ''}</button>
+    <label class="start-choice">First doses
+      <select name="start">
+        <option value="none">Not taken yet. I'll tap Taken now for each</option>
+        <option value="now">Taking them all now</option>
+      </select>
+    </label>`;
+  const list = sec.querySelector('.scan-list');
+  for (const m of draft.meds) list.append(medRow(m));
+  if (!draft.meds.length) list.append(medRow(null, true));
+  sec.querySelector('[name=label]').addEventListener('input', (e) => { draft.label = e.target.value; e.target.classList.remove('needs-check'); });
+  for (const inp of sec.querySelectorAll('[data-detail]')) inp.addEventListener('input', () => { draft.details[inp.dataset.detail] = inp.value.trim(); });
+  sec.querySelector('[data-draft-addmed]').onclick = () => { const r = medRow(null, true); list.append(r); r.querySelector('[name=name]').focus(); updateConfirm(); };
+  sec.querySelector('[data-draft-remove]')?.addEventListener('click', () => { state.drafts = state.drafts.filter((x) => x !== draft); renderReview(); });
+  sec.querySelector('[data-draft-view]')?.addEventListener('click', () => showFile(draft.file, draft.file.name || 'Prescription'));
+  return sec;
 }
 
-function openScanDialog() {
-  scanStep('pick');
-  $('#scan-items').innerHTML = '';
-  $('#scan-dialog').showModal();
+function checkList(m) {
+  if (!m) return [];
+  const words = { strength: 'strength', 'strength unit': 'strength unit (mg, ml…)', timing: 'how often', 'course length': 'course length' };
+  return [...new Set([...(m.missing || []), ...(m.unsure || [])].map((k) => words[k] || k))];
 }
 
-function previewHtml(file, url) {
-  return file.type === 'application/pdf'
-    ? `<p class="muted">${esc(file.name || 'PDF')} · <a href="${url}" target="_blank" rel="noopener">open</a></p>`
-    : `<img src="${url}" alt="Prescription">`;
-}
-
-async function startScan(file) {
-  if (!file || scan.running) return;
-  scan.running = true;
-  scan.file = file;
-  if (scan.url) URL.revokeObjectURL(scan.url);
-  scan.url = URL.createObjectURL(file);
-  $('#scan-preview-small').innerHTML = previewHtml(file, scan.url);
-  $('#scan-preview').innerHTML = previewHtml(file, scan.url);
-  scanStep('reading');
-  const bar = $('#scan-progress');
-  const label = $('#scan-progress-label');
-  let text = '';
-  scan.error = '';
-  try {
-    const { readPrescription } = await import('./ocr.js');
-    text = await readPrescription(file, (p, l) => { bar.value = p; label.textContent = `${l} · ${Math.round(p * 100)}%`; });
-  } catch (err) {
-    console.error(err);
-    scan.error = err.message || 'Could not read that file';
-  } finally {
-    scan.running = false;
-  }
-  showReview(text);
-}
-
-function showReview(text) {
-  const found = parsePrescription(text);
-  $('#scan-text').textContent = $('#scan-text-fail').textContent = text.trim() || '(no text found)';
-  $('#scan-preview-fail').innerHTML = scan.file ? previewHtml(scan.file, scan.url) : '';
-  $('#scan-items').innerHTML = '';
-  $('#scan-start').value = 'none';
-  if (!found.length) {
-    $('#scan-error').textContent = scan.error ? `Problem: ${scan.error}` : '';
-    $('#scan-error').hidden = !scan.error;
-    scanStep('nothing');
-    return;
-  }
-  for (const m of found) addScanRow(m);
-  const unclear = found.filter((m) => checkList(m).length).length;
-  $('#scan-summary').textContent = `Pillpal found ${found.length} medicine${found.length > 1 ? 's' : ''}. Check ${found.length > 1 ? 'them' : 'it'} against your prescription and tap Edit to fix anything.`
-    + (unclear ? ` The ones marked in yellow had details Pillpal wasn’t sure about.` : '');
-  $('.scan-source').open = false;
-  scanStep('review');
-  updateConfirmLabel();
-}
-
-function manualReview() {
-  $('#scan-items').innerHTML = '';
-  addScanRow(null, true);
-  $('#scan-summary').textContent = 'Type each medicine while looking at the prescription.';
-  $('.scan-source').open = true;
-  scanStep('review');
-  updateConfirmLabel();
-}
-
-function courseText(hours, doses) {
-  if (!hours) return '';
-  const every = hours === 24 ? 'Once a day' : hours === 12 ? 'Twice a day' : hours === 8 ? '3 times a day' : hours === 6 ? '4 times a day' : `Every ${hours} h`;
-  if (!doses) return `${every} · ongoing`;
-  const days = Math.round((doses * hours) / 24);
-  return `${every} · ${doses} doses${days >= 1 ? ` (${days} day${days > 1 ? 's' : ''})` : ''}`;
-}
-
-let rowSeq = 0;
-function addScanRow(m, editing = false) {
-  rowSeq++;
+function medRow(m, editing = false) {
   const li = document.createElement('li');
   li.className = 'scan-item';
+  li.dataset.check = checkList(m).join(', ');
   li.innerHTML = `
     <div class="scan-view">
-      <input type="checkbox" name="include" checked aria-label="Add this medicine">
+      <input type="checkbox" name="include" checked aria-label="Include this medicine">
       <div class="scan-info">
         <strong data-v="name"></strong>
         <span data-v="dose" class="muted"></span>
         <span data-v="course"></span>
         <span data-v="notes" class="muted small"></span>
-        <span data-v="missing" class="chip warn"></span>
+        <span data-v="problem" class="chip warn"></span>
         <span data-v="check" class="chip warn"></span>
       </div>
       <button type="button" class="btn small-btn" data-edit>Edit</button>
@@ -489,28 +681,18 @@ function addScanRow(m, editing = false) {
       </div>
     </div>`;
   const q = (sel) => li.querySelector(sel);
-  li.dataset.check = checkList(m).join(', ');
-  const setEditing = (on) => { q('.scan-edit').hidden = !on; q('.scan-view').classList.toggle('editing', on); q('[data-edit]').hidden = on; };
+  const setEditing = (on) => { q('.scan-edit').hidden = !on; q('[data-edit]').hidden = on; };
   q('[data-edit]').onclick = () => { setEditing(true); q('[name=name]').focus(); };
-  q('[data-done]').onclick = () => { if (rowProblem(li)) return showRowProblem(li); li.dataset.check = ''; setEditing(false); refreshRow(li); updateConfirmLabel(); };
-  q('[data-remove-row]').onclick = () => { li.remove(); updateConfirmLabel(); };
-  q('[name=include]').onchange = () => { li.classList.toggle('excluded', !q('[name=include]').checked); updateConfirmLabel(); };
+  q('[data-done]').onclick = () => { if (rowProblem(li)) return showRowProblem(li); li.dataset.check = ''; setEditing(false); refreshRow(li); };
+  q('[data-remove-row]').onclick = () => { li.remove(); updateConfirm(); };
+  q('[name=include]').onchange = () => { li.classList.toggle('excluded', !q('[name=include]').checked); updateConfirm(); };
   q('[name=firstDose]').onchange = (e) => { q('[name=firstDoseAt]').hidden = e.target.value !== 'at'; };
   for (const el of li.querySelectorAll('.scan-edit input')) el.addEventListener('input', () => refreshRow(li));
-  $('#scan-items').append(li);
   refreshRow(li);
   setEditing(editing);
   return li;
 }
 
-/** Details the scan couldn't read or had to guess, in plain words. */
-function checkList(m) {
-  if (!m) return [];
-  const words = { strength: 'strength', 'strength unit': 'strength unit (mg, ml…)', timing: 'how often', 'course length': 'course length', 'how often': 'how often' };
-  return [...new Set([...(m.missing || []), ...(m.unsure || [])].map((k) => words[k] || k))];
-}
-
-/** What's missing for this row, or '' if it can be saved. */
 function rowProblem(li) {
   const v = (n) => li.querySelector(`[name=${n}]`).value.trim();
   const missing = [];
@@ -522,124 +704,193 @@ function rowProblem(li) {
 function showRowProblem(li) {
   li.querySelector('.scan-edit').hidden = false;
   li.querySelector('[data-edit]').hidden = true;
-  const first = ['name', 'intervalHours'].map((n) => li.querySelector(`[name=${n}]`)).find((el) => !(el.name === 'name' ? el.value.trim() : Number(el.value) > 0));
-  first?.classList.add('needs-check');
-  first?.focus();
+  const el = ['name', 'intervalHours'].map((n) => li.querySelector(`[name=${n}]`))
+    .find((x) => !(x.name === 'name' ? x.value.trim() : Number(x.value) > 0));
+  el?.classList.add('needs-check');
+  el?.focus();
   li.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
 function refreshRow(li) {
   const v = (n) => li.querySelector(`[name=${n}]`).value.trim();
   const set = (k, t) => { const el = li.querySelector(`[data-v=${k}]`); el.textContent = t; el.hidden = !t; };
-  set('name', v('name') || 'Unnamed medicine');
+  set('name', v('name') || 'New medicine');
   set('dose', v('dose'));
   set('course', courseText(Number(v('intervalHours')), Number(v('totalDoses'))));
   set('notes', v('notes'));
   const problem = rowProblem(li);
-  set('missing', problem ? `${problem}. Tap Edit` : '');
+  set('problem', problem ? `${problem}. Tap Edit` : '');
   set('check', !problem && li.dataset.check ? `Please check: ${li.dataset.check}` : '');
   for (const el of li.querySelectorAll('.needs-check')) if (el.value.trim()) el.classList.remove('needs-check');
 }
 
-function includedRows() {
-  return [...document.querySelectorAll('#scan-items .scan-item')].filter((r) => r.querySelector('[name=include]').checked);
-}
-
-function updateConfirmLabel() {
-  const n = includedRows().length;
-  const btn = $('#scan-confirm');
-  btn.textContent = n ? `Yes, add ${n === 1 ? 'it' : `these ${n}`}` : 'Nothing selected';
+function updateConfirm() {
+  const n = $$('#review-groups .scan-item').filter((r) => r.querySelector('[name=include]').checked).length;
+  const p = state.drafts.length;
+  const btn = $('#review-confirm');
   btn.disabled = !n;
+  btn.textContent = !n ? 'Nothing selected' : p > 1 ? `Yes, add ${p} prescriptions` : `Yes, add ${n === 1 ? 'it' : `these ${n}`}`;
 }
 
-async function confirmScan() {
-  const rows = includedRows();
-  if (!rows.length) return;
-  const bad = rows.find(rowProblem);
-  if (bad) { toast(rowProblem(bad)); return showRowProblem(bad); }
-  let rxId = null;
-  if (scan.file) {
-    const rx = { id: db.newId(), name: scan.file.name && !/^image\.\w+$/.test(scan.file.name) ? scan.file.name : `Prescription ${shortDate.format(new Date())}`, type: scan.file.type, blob: scan.file, addedAt: Date.now() };
+async function confirmReview() {
+  const sections = $$('#review-groups .draft');
+  // Validate everything first so nothing is half-saved.
+  for (const sec of sections) {
+    const label = sec.querySelector('[name=label]');
+    const rows = $$('.scan-item', sec).filter((r) => r.querySelector('[name=include]').checked);
+    if (rows.length && !label.value.trim()) {
+      label.classList.add('needs-check');
+      label.focus();
+      label.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return toast('Say who this prescription is for');
+    }
+    const bad = rows.find(rowProblem);
+    if (bad) { toast(rowProblem(bad)); return showRowProblem(bad); }
+  }
+  let added = 0;
+  for (const sec of sections) {
+    const draft = state.drafts.find((d) => String(d.key) === sec.dataset.key);
+    const rows = $$('.scan-item', sec).filter((r) => r.querySelector('[name=include]').checked);
+    if (!rows.length) continue;
+    const label = sec.querySelector('[name=label]').value.trim();
+    const rx = {
+      id: db.newId(), label, status: 'active', createdAt: Date.now() + added,
+      details: Object.fromEntries(DETAIL_FIELDS.map(([k]) => [k, (draft.details[k] || '').trim()]).filter(([, v]) => v)),
+      blob: draft.file || null, type: draft.file?.type || null, fileName: draft.file?.name || null,
+    };
     await db.put('prescriptions', rx);
     state.prescriptions.push(rx);
-    rxId = rx.id;
-  }
-  const startAll = $('#scan-start').value;
-  let added = 0;
-  for (const row of rows) {
-    const v = (n) => row.querySelector(`[name=${n}]`).value.trim();
-    const med = {
-      id: db.newId(), status: 'active', createdAt: Date.now() + added,
-      name: v('name'), dose: v('dose'), intervalHours: Number(v('intervalHours')),
-      totalDoses: v('totalDoses') ? Number(v('totalDoses')) : null, endDate: null,
-      prescriptionId: rxId, notes: v('notes'),
-    };
-    await db.put('medications', med);
-    state.medications.push(med);
-    const first = v('firstDose') === 'default' ? startAll : v('firstDose');
-    const at = first === 'now' ? Date.now() : first === 'at' && v('firstDoseAt') ? fromLocalInput(v('firstDoseAt')) : null;
-    if (at) {
-      const dose = { id: db.newId(), medId: med.id, takenAt: at, source: first === 'now' ? 'button' : 'manual' };
-      await db.put('doses', dose);
-      state.doses.push(dose);
+    const startAll = sec.querySelector('[name=start]').value;
+    for (const [j, row] of rows.entries()) {
+      const v = (n) => row.querySelector(`[name=${n}]`).value.trim();
+      const med = {
+        id: db.newId(), prescriptionId: rx.id, createdAt: Date.now() + j,
+        name: v('name'), dose: v('dose'), intervalHours: Number(v('intervalHours')),
+        totalDoses: v('totalDoses') ? Number(v('totalDoses')) : null, endDate: null, notes: v('notes'),
+      };
+      await db.put('medications', med);
+      state.medications.push(med);
+      const first = v('firstDose') === 'default' ? startAll : v('firstDose');
+      const at = first === 'now' ? Date.now() : first === 'at' && v('firstDoseAt') ? fromLocalInput(v('firstDoseAt')) : null;
+      if (at) {
+        const dose = { id: db.newId(), medId: med.id, takenAt: at, source: first === 'now' ? 'button' : 'manual' };
+        await db.put('doses', dose);
+        state.doses.push(dose);
+      }
     }
+    settings.lastLabel = label;
     added++;
   }
-  $('#scan-dialog').close();
-  setTab('today');
-  toast(`Added ${added} medicine${added > 1 ? 's' : ''} from the prescription`);
+  saveSettings();
+  for (const d of state.drafts) if (d.url) URL.revokeObjectURL(d.url);
+  state.drafts = [];
+  $('#review-dialog').close();
+  state.person = 'all';
+  setScreen('dashboard');
+  toast(`Added ${added} prescription${added > 1 ? 's' : ''}`);
 }
 
-function bindScan() {
-  $('#scan-rx').onclick = openScanDialog;
-  for (const id of ['#scan-camera', '#scan-file']) {
-    $(id).onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; startScan(f); };
-  }
-  $('#scan-add-row').onclick = () => addScanRow(null, true).querySelector('[name=name]').focus();
-  for (const b of document.querySelectorAll('[data-scan-again]')) b.onclick = () => scanStep('pick');
-  $('[data-scan-manual]').onclick = manualReview;
-  $('#scan-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    await confirmScan();
-  });
-  // Don't let a tap outside or Escape throw away a scan in progress.
-  $('#scan-dialog').addEventListener('cancel', (e) => { if (scan.running) e.preventDefault(); });
+// ---------- edit dialogs ----------
+
+function openMedEdit(med) {
+  const f = $('#med-form');
+  f.elements.id.value = med.id;
+  f.elements.name.value = med.name;
+  f.elements.dose.value = med.dose || '';
+  f.elements.intervalHours.value = med.intervalHours;
+  f.elements.totalDoses.value = med.totalDoses || '';
+  f.elements.notes.value = med.notes || '';
+  $('#med-dialog').showModal();
+}
+
+function openRxEdit(rx) {
+  const f = $('#rx-edit-form');
+  f.elements.id.value = rx.id;
+  f.elements.label.value = rx.label;
+  $('.detail-fields', f).innerHTML = `<div class="two">${DETAIL_FIELDS.map(([k, label]) => `<label>${label}<input name="d-${k}" value="${esc(rx.details?.[k] || '')}"></label>`).join('')}</div>`;
+  $('#rx-edit-dialog').showModal();
+}
+
+function openDoseDialog(med, dose) {
+  const f = $('#dose-form');
+  f.elements.medId.value = med.id;
+  f.elements.doseId.value = dose?.id || '';
+  f.elements.takenAt.value = toLocalInput(dose?.takenAt || Date.now());
+  f.elements.takenAt.max = toLocalInput(Date.now() + 60000);
+  $('#dose-title').textContent = dose ? 'Change dose time' : 'Log a dose';
+  $('#dose-med').textContent = `${med.name}${med.dose ? ' · ' + med.dose : ''} · ${rxById(med.prescriptionId).label}`;
+  $('#dose-dialog').showModal();
+}
+
+let fileUrl;
+function showFile(blob, name) {
+  if (!blob) return;
+  if (fileUrl) URL.revokeObjectURL(fileUrl);
+  fileUrl = URL.createObjectURL(blob);
+  $('#file-title').textContent = name || 'Prescription';
+  $('#file-body').innerHTML = blob.type === 'application/pdf'
+    ? `<p><a class="btn" href="${fileUrl}" target="_blank" rel="noopener">Open PDF</a></p>`
+    : `<img src="${fileUrl}" alt="Prescription">`;
+  $('#file-dialog').showModal();
 }
 
 // ---------- reminders ----------
 
-async function notifyDue(med, dueAt) {
+async function notifyDue(med, rx, dueAt) {
   const key = `${med.id}:${dueAt}`;
   if (notified.has(key)) return;
   notified.add(key);
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   const reg = await navigator.serviceWorker?.getRegistration();
-  const opts = { body: `${med.dose ? med.dose + ' · ' : ''}due ${fmtWhen(dueAt)}`, tag: med.id, icon: 'icons/icon-192.png' };
+  const opts = { body: `${rx.label}${med.dose ? ' · ' + med.dose : ''} · due ${fmtWhen(dueAt)}`, tag: med.id, icon: 'icons/icon-192.png' };
   if (reg) reg.showNotification(`Time for ${med.name}`, opts);
   else new Notification(`Time for ${med.name}`, opts);
-}
-
-function updateNotifyStatus() {
-  const el = $('#notify-status');
-  if (!('Notification' in window)) { el.textContent = 'This browser does not support notifications.'; return; }
-  el.textContent = { granted: 'Reminders are on.', denied: 'Notifications are blocked in your browser settings.', default: '' }[Notification.permission];
-  $('#enable-notify').hidden = Notification.permission === 'granted';
 }
 
 // ---------- events ----------
 
 function bind() {
-  $('#add-med').onclick = () => openMedDialog();
-  bindScan();
-  for (const b of document.querySelectorAll('[role=tab]')) b.onclick = () => setTab(b.dataset.tab);
-  for (const d of document.querySelectorAll('dialog')) {
-    d.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) d.close(); });
+  for (const b of $$('.bottomnav button')) b.onclick = () => setScreen(b.dataset.screen);
+  $('#add-btn').onclick = () => $('#add-sheet').showModal();
+  for (const d of $$('dialog')) {
+    d.addEventListener('click', (e) => {
+      if (e.target.closest('[data-close]') || (e.target === d && d.classList.contains('sheet'))) d.close();
+    });
   }
+  $('#reading-dialog').addEventListener('cancel', (e) => e.preventDefault());
+  $('#review-dialog').addEventListener('close', () => { state.drafts = []; });
+
+  for (const id of ['#scan-camera', '#scan-files']) {
+    $(id).onchange = (e) => { const files = [...e.target.files]; e.target.value = ''; state.drafts = []; scanFiles(files); };
+  }
+  $('#review-more').onchange = (e) => { const files = [...e.target.files]; e.target.value = ''; scanFiles(files); };
+  $('#review-form').addEventListener('submit', (e) => { e.preventDefault(); confirmReview(); });
 
   $('#med-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    await saveMedFromForm(e.target);
+    const f = e.target.elements;
+    const med = medById(f.id.value);
+    if (!med || isLocked(rxById(med.prescriptionId))) return;
+    Object.assign(med, {
+      name: f.name.value.trim(), dose: f.dose.value.trim(), intervalHours: Number(f.intervalHours.value),
+      totalDoses: f.totalDoses.value ? Number(f.totalDoses.value) : null, notes: f.notes.value.trim(),
+    });
+    await db.put('medications', med);
     $('#med-dialog').close();
+    render();
+    checkCompletion();
+  });
+
+  $('#rx-edit-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    const rx = rxById(f.id.value);
+    if (!rx || isLocked(rx)) return;
+    rx.label = f.label.value.trim() || rx.label;
+    rx.details = Object.fromEntries(DETAIL_FIELDS.map(([k]) => [k, f[`d-${k}`].value.trim()]).filter(([, v]) => v));
+    await db.put('prescriptions', rx);
+    $('#rx-edit-dialog').close();
+    render();
   });
 
   $('#dose-form').addEventListener('submit', async (e) => {
@@ -648,102 +899,98 @@ function bind() {
     const at = fromLocalInput(f.takenAt.value);
     if (at > Date.now() + 60000) return toast('Dose time cannot be in the future');
     $('#dose-dialog').close();
-    await logDose(f.medId.value, at, 'manual');
+    if (f.doseId.value) await editDoseTime(f.doseId.value, at);
+    else await logDose(f.medId.value, at, 'manual');
+  });
+
+  $('#complete-yes').onclick = async () => { const rx = completing; completing = null; $('#complete-dialog').close(); if (rx) await completePrescription(rx); };
+  $('#complete-later').onclick = () => { if (completing) snoozed.add(completing.id); completing = null; $('#complete-dialog').close(); };
+  $('#complete-dialog').addEventListener('cancel', () => { if (completing) snoozed.add(completing.id); completing = null; });
+
+  $('#erase-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (e.target.elements.confirm.value.trim().toUpperCase() !== 'ERASE') return toast('Type ERASE to confirm');
+    for (const s of db.STORES) await db.clear(s);
+    await load();
+    $('#erase-dialog').close();
+    setScreen('dashboard');
+    toast('All data erased');
+  });
+
+  document.body.addEventListener('change', async (e) => {
+    const t = e.target;
+    if (t.closest('#screen-settings') && t.type === 'radio') {
+      settings[t.name] = t.name === 'dueSoonMin' ? Number(t.value) : t.value;
+      saveSettings();
+      if (t.name === 'dueSoonMin') tick();
+    }
+    if (t.id === 'import') {
+      const file = t.files[0];
+      t.value = '';
+      if (!file || !confirm('Restoring replaces everything currently in Pillpal on this device. Continue?')) return;
+      try {
+        await db.importBackup(JSON.parse(await file.text()));
+        await load();
+        render();
+        toast('Backup restored');
+      } catch (err) { toast(`Could not restore: ${err.message}`); }
+    }
   });
 
   document.body.addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-act], [data-del-dose]');
+    const btn = e.target.closest('[data-act]');
     if (!btn) return;
-    if (btn.dataset.delDose) {
-      if (confirm('Delete this dose from your history?')) await deleteDose(btn.dataset.delDose, true);
-      return;
-    }
-    const card = btn.closest('[data-med]');
-    const med = card && medById(card.dataset.med);
     btn.closest('details.menu')?.removeAttribute('open');
+    const rxEl = btn.closest('[data-rx]');
+    const rx = rxEl ? rxById(rxEl.dataset.rx) : null;
+    const medEl = btn.closest('[data-med]');
+    const med = medEl ? medById(medEl.dataset.med) : null;
     switch (btn.dataset.act) {
-      case 'scan': return openScanDialog();
-      case 'add': return openMedDialog();
-      case 'scan-instead': $('#med-dialog').close(); return openScanDialog();
+      case 'open-add': return $('#add-sheet').showModal();
+      case 'manual': $('#add-sheet').close(); state.drafts = [newDraft()]; return openReview();
+      case 'review-add-manual': state.drafts.push(newDraft()); return renderReview();
+      case 'person': state.person = btn.dataset.person; return render();
       case 'take': return logDose(med.id, Date.now(), 'button');
-      case 'manual': return openDoseDialog(med);
-      case 'edit': return openMedDialog(med);
-      case 'rx': return showPrescription(med.prescriptionId);
-      case 'complete':
-        if (confirm(`Mark the ${med.name} course as complete? It will move to Completed.`)) {
-          await completeCycle(med, 'Marked complete');
-          render();
-        }
-        return;
-      case 'restart': return restartCycle(med);
-      case 'delete': return deleteMedication(med);
-      case 'view-rx': return showPrescription(btn.closest('[data-rx]').dataset.rx);
-      case 'del-rx': {
-        const id = btn.closest('[data-rx]').dataset.rx;
-        if (!confirm('Delete this prescription file? Medications using it will keep their history.')) return;
-        await db.remove('prescriptions', id);
-        state.prescriptions = state.prescriptions.filter((p) => p.id !== id);
-        for (const m of state.medications.filter((m) => m.prescriptionId === id)) {
-          m.prescriptionId = null;
-          await db.put('medications', m);
-        }
-        return render();
+      case 'manual-dose': return openDoseDialog(med);
+      case 'edit-med': return isLocked(rx) ? null : openMedEdit(med);
+      case 'edit-dose': {
+        const dose = state.doses.find((d) => d.id === btn.closest('[data-dose]').dataset.dose);
+        return openDoseDialog(medById(dose.medId), dose);
       }
+      case 'detail': return setScreen('detail', rx.id);
+      case 'back': return setScreen(isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard');
+      case 'edit-rx': return isLocked(rx) ? null : openRxEdit(rx);
+      case 'file': return showFile(rx.blob, rx.fileName || 'Prescription');
+      case 'complete': return askComplete(rx, true);
+      case 'notify': if ('Notification' in window) await Notification.requestPermission(); return render();
+      case 'export': {
+        const data = await db.exportBackup();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+        a.download = `pillpal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        return;
+      }
+      case 'erase': $('#erase-form').reset(); return $('#erase-dialog').showModal();
     }
   });
 
-  $('#export').onclick = async () => {
-    const data = await db.exportBackup();
-    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `pillpal-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
-
-  $('#import').onchange = async (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!confirm('Restoring replaces everything currently in Pillpal on this device. Continue?')) return;
-    try {
-      await db.importBackup(JSON.parse(await file.text()));
-      await load();
-      render();
-      toast('Backup restored');
-    } catch (err) {
-      toast(`Could not restore: ${err.message}`);
-    }
-  };
-
-  $('#enable-notify').onclick = async () => {
-    if ('Notification' in window) await Notification.requestPermission();
-    updateNotifyStatus();
-  };
-
-  $('#wipe').onclick = async () => {
-    if (!confirm('Delete all medications, doses, history and prescriptions from this device? This cannot be undone.')) return;
-    for (const s of db.STORES) await db.clear(s);
-    await load();
-    setTab('today');
-    toast('All data deleted');
-  };
-
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+  // Close an open ⋯ menu when tapping elsewhere.
+  document.addEventListener('click', (e) => { for (const m of $$('details.menu[open]')) if (!m.contains(e.target)) m.removeAttribute('open'); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); checkCompletion(); } });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', saveSettings);
 }
 
 async function main() {
+  saveSettings();
   bind();
   await load();
-  render();
+  setScreen('dashboard');
   setInterval(tick, 1000);
-  updateNotifyStatus();
-  const persisted = await db.requestPersistence();
-  $('#persist-status').textContent = persisted ? 'Storage is marked as persistent, so the browser will not clear it on its own.' : '';
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
+  setInterval(checkCompletion, 60000);
+  checkCompletion();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
 main();
