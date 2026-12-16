@@ -183,6 +183,9 @@ async function logDose(medId, takenAt, source) {
   await db.put('doses', dose);
   state.doses.push(dose);
   render();
+  haptic();
+  const card = document.querySelector(`[data-med="${medId}"]`);
+  card?.classList.add('just-taken');
   toast(`${med.name}: dose logged ${fmtWhen(takenAt)}`);
   checkCompletion();
 }
@@ -452,7 +455,6 @@ function renderDetail() {
   const info = DETAIL_FIELDS.filter(([k]) => d[k]).map(([k, label]) => `<div><dt>${label}</dt><dd>${esc(d[k])}</dd></div>`).join('');
   el.dataset.rx = rx.id;
   el.innerHTML = `
-    <button class="back" data-act="back">${icon('chevron-left')}Back</button>
     <div class="detail-head">
       ${avatar(rx.label, 'lg')}
       <div><h2>${esc(rx.label)}</h2>
@@ -556,16 +558,195 @@ function render() {
   tick();
 }
 
+function subtitleFor(screen) {
+  if (screen === 'dashboard') {
+    const n = activeRx().length;
+    return `${new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}${n ? ` · ${n} active` : ''}`;
+  }
+  if (screen === 'history') return `${state.doses.length} dose${state.doses.length === 1 ? '' : 's'} recorded`;
+  if (screen === 'completed') { const n = completedRx().length; return n ? `${n} prescription${n === 1 ? '' : 's'}` : ''; }
+  return '';
+}
+
+/** Shows a screen. `anim` picks the transition: 'push' (into details), 'pop' (back) or 'tab'. */
+function show(screen, detailId, anim) {
+  const run = () => {
+    state.screen = screen;
+    if (detailId) state.detailId = detailId;
+    for (const s of $$('.screen')) s.hidden = s.id !== `screen-${screen}`;
+    const navKey = screen === 'detail' ? (isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard') : screen;
+    for (const b of $$('.bottomnav button')) b.toggleAttribute('aria-current', b.dataset.screen === navKey);
+    const root = document.documentElement;
+    root.dataset.screen = screen;
+    $('#screen-title').textContent = TITLES[screen];
+    $('#large-title-text').textContent = TITLES[screen];
+    $('#large-title').hidden = screen === 'detail';
+    $('.top-back').hidden = screen !== 'detail';
+    $('#add-btn').hidden = screen === 'settings' || screen === 'detail';
+    render();
+    $('#large-subtitle').textContent = subtitleFor(screen);
+    window.scrollTo(0, 0);
+    onScroll();
+  };
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!anim || reduce || !document.startViewTransition || document.hidden) return run();
+  document.documentElement.dataset.nav = anim;
+  const t = document.startViewTransition(run);
+  t.finished.finally(() => { delete document.documentElement.dataset.nav; });
+}
+
+// ---------- navigation history ----------
+// The phone's Back button or swipe-back closes the open sheet, then returns from details,
+// then returns to the dashboard, and only then leaves the app, as native apps do.
+
+const depth = () => history.state?.depth || 0;
+let pendingTab = null;
+let skipPop = 0;
+let afterSkip = null;
+
+function navTo(screen, detailId) {
+  if (screen === 'detail') {
+    history.pushState({ screen, detailId, depth: depth() + 1 }, '');
+    return show(screen, detailId, 'push');
+  }
+  if (screen === state.screen) return window.scrollTo({ top: 0, behavior: 'smooth' }); // tapping the current tab scrolls to the top
+  if (screen === 'dashboard') {
+    if (depth() > 0) { pendingTab = 'dashboard'; history.go(-depth()); } else show('dashboard', null, 'tab');
+    return;
+  }
+  if (depth() > 1) { pendingTab = screen; history.go(1 - depth()); return; }
+  if (depth() === 1) history.replaceState({ screen, depth: 1 }, '');
+  else history.pushState({ screen, depth: 1 }, '');
+  show(screen, null, 'tab');
+}
+
+function goBack() {
+  if (depth() > 0) history.back();
+  else show(isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard', null, 'pop');
+}
+
+/** For code that changes screen by itself (for example after completing a prescription). */
 function setScreen(screen, detailId) {
-  state.screen = screen;
-  if (detailId) state.detailId = detailId;
-  for (const s of $$('.screen')) s.hidden = s.id !== `screen-${screen}`;
-  const navKey = screen === 'detail' ? (isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard') : screen;
-  for (const b of $$('.bottomnav button')) b.toggleAttribute('aria-current', b.dataset.screen === navKey);
-  $('#screen-title').textContent = TITLES[screen];
-  $('#add-btn').hidden = screen === 'settings' || screen === 'detail';
-  render();
-  window.scrollTo(0, 0);
+  const entry = { screen, detailId: detailId || null, depth: screen === 'dashboard' ? 0 : Math.max(1, depth()) };
+  if (skipPop) afterSkip = entry; // a sheet is closing; update history once it has
+  else if (history.state?.dialog) {
+    // Some browsers (Safari) fire a dialog's close event late, so step back past its entry here.
+    const d = document.getElementById(history.state.dialog);
+    if (d) d.dataset.popping = '1';
+    skipPop++;
+    afterSkip = entry;
+    history.back();
+  } else if (screen === 'dashboard' && depth() > 0) { pendingTab = 'dashboard'; history.go(-depth()); return; }
+  else history.replaceState(entry, '');
+  show(screen, detailId);
+}
+
+function onPopState(e) {
+  if (skipPop) {
+    skipPop--;
+    if (!skipPop && afterSkip) {
+      const entry = afterSkip;
+      afterSkip = null;
+      if (entry.screen === 'dashboard' && depth() > 0) { pendingTab = 'dashboard'; history.go(-depth()); }
+      else history.replaceState({ ...entry, depth: depth() }, '');
+    }
+    return;
+  }
+  if (lock.isLocked()) return;
+  const open = $$('dialog[open]').pop();
+  if (open) {
+    if (open.id === 'reading-dialog') { history.pushState({ ...history.state, dialog: open.id }, ''); return; }
+    open.dataset.byBack = '1';
+    open.close();
+    return;
+  }
+  if (pendingTab) {
+    const t = pendingTab;
+    pendingTab = null;
+    if (t !== 'dashboard') history.replaceState({ screen: t, depth: 1 }, '');
+    return show(t, null, 'tab');
+  }
+  const st = e.state || { screen: 'dashboard', depth: 0 };
+  const wasDetail = state.screen === 'detail';
+  show(st.screen || 'dashboard', st.detailId, wasDetail ? 'pop' : 'tab');
+}
+
+function setupHistory() {
+  history.replaceState({ screen: 'dashboard', depth: 0 }, '');
+  window.addEventListener('popstate', onPopState);
+  // Every sheet and dialog gets a history entry, so Back closes it.
+  const showModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () {
+    showModal.call(this);
+    history.pushState({ ...history.state, dialog: this.id }, '');
+  };
+  for (const d of $$('dialog')) {
+    d.addEventListener('close', () => {
+      if (d.dataset.byBack) { delete d.dataset.byBack; return; }
+      if (d.dataset.popping) { delete d.dataset.popping; return; }
+      if (history.state?.dialog === d.id) { skipPop++; history.back(); }
+    });
+  }
+}
+
+// ---------- native feel ----------
+
+/** A light tap of the phone's vibration motor (Android), or the iOS switch haptic where Safari offers it. */
+function haptic() {
+  if (navigator.vibrate) { try { navigator.vibrate(12); } catch {} return; }
+  const sw = $('#haptic-switch');
+  sw?.click();
+}
+
+let lastY = 0;
+function onScroll() {
+  const y = window.scrollY;
+  const root = document.documentElement;
+  root.classList.toggle('scrolled', y > 4);
+  root.classList.toggle('title-collapsed', y > 40 || state.screen === 'detail');
+  const atEnd = window.innerHeight + y >= document.documentElement.scrollHeight - 24;
+  if (Math.abs(y - lastY) > 8 || y < 60) {
+    root.classList.toggle('scrolling-down', y > lastY && y > 60 && !atEnd);
+    lastY = y;
+  }
+}
+
+/** Bottom sheets: a grabber on top, and dragging down closes them. */
+function setupSheets() {
+  for (const d of $$('dialog.sheet')) {
+    const grab = document.createElement('div');
+    grab.className = 'grabber';
+    grab.setAttribute('aria-hidden', 'true');
+    d.prepend(grab);
+    let startY = null, lastT = 0, lastDy = 0, v = 0;
+    const start = (e) => {
+      const head = e.target === grab || e.target.closest('h2') || (e.clientY - d.getBoundingClientRect().top < 44);
+      if (!head || e.target.closest('input, select, textarea, button, a, label') || matchMedia('(min-width: 700px)').matches) return;
+      startY = e.clientY; lastT = e.timeStamp; lastDy = 0; v = 0;
+      d.classList.add('dragging');
+      d.setPointerCapture?.(e.pointerId);
+    };
+    const move = (e) => {
+      if (startY === null) return;
+      const dy = Math.max(0, e.clientY - startY);
+      v = (dy - lastDy) / Math.max(1, e.timeStamp - lastT);
+      lastDy = dy; lastT = e.timeStamp;
+      d.style.transform = `translateY(${dy}px)`;
+    };
+    const end = () => {
+      if (startY === null) return;
+      startY = null;
+      d.classList.remove('dragging');
+      if (lastDy > 110 || v > 0.6) {
+        d.style.transform = `translateY(${d.offsetHeight}px)`;
+        setTimeout(() => { d.close(); d.style.transform = ''; }, 180);
+      } else d.style.transform = '';
+    };
+    d.addEventListener('pointerdown', start);
+    d.addEventListener('pointermove', move);
+    d.addEventListener('pointerup', end);
+    d.addEventListener('pointercancel', end);
+  }
 }
 
 // ---------- add: scanning and review ----------
@@ -1069,7 +1250,18 @@ async function lockBioOn() {
 function bind() {
   // Opening a dialog focuses its title rather than the first button, so Safari doesn't draw a focus ring on Cancel.
   for (const d of $$('dialog')) { const h = d.querySelector('h2'); if (h) { h.tabIndex = -1; h.autofocus = true; } }
-  for (const b of $$('.bottomnav button')) b.onclick = () => setScreen(b.dataset.screen);
+  for (const b of $$('.bottomnav button')) {
+    b.onclick = () => {
+      const root = document.documentElement;
+      // A minimised iOS tab bar expands on tap first, as on iPhone.
+      if (root.classList.contains('scrolling-down') && root.dataset.platform === 'ios') { root.classList.remove('scrolling-down'); return; }
+      haptic();
+      navTo(b.dataset.screen);
+    };
+  }
+  setupHistory();
+  setupSheets();
+  window.addEventListener('scroll', onScroll, { passive: true });
   $('#add-btn').onclick = () => $('#add-sheet').showModal();
   for (const d of $$('dialog')) {
     d.addEventListener('click', (e) => {
@@ -1197,15 +1389,15 @@ function bind() {
       case 'manual': $('#add-sheet').close(); state.drafts = [newDraft()]; return openReview();
       case 'review-add-manual': state.drafts.push(newDraft()); return renderReview();
       case 'person': state.person = btn.dataset.person; return render();
-      case 'take': return logDose(med.id, Date.now(), 'button');
+      case 'take': btn.classList.add('pressed-done'); return logDose(med.id, Date.now(), 'button');
       case 'manual-dose': return openDoseDialog(med);
       case 'edit-med': return isLocked(rx) ? null : openMedEdit(med);
       case 'edit-dose': {
         const dose = state.doses.find((d) => d.id === btn.closest('[data-dose]').dataset.dose);
         return openDoseDialog(medById(dose.medId), dose);
       }
-      case 'detail': return setScreen('detail', rx.id);
-      case 'back': return setScreen(isLocked(rxById(state.detailId)) ? 'completed' : 'dashboard');
+      case 'detail': return navTo('detail', rx.id);
+      case 'back': return goBack();
       case 'edit-rx': return isLocked(rx) ? null : openRxEdit(rx);
       case 'file': return showFile(rx.blob, rx.fileName || 'Prescription');
       case 'complete': return askComplete(rx, true);
