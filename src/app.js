@@ -1,7 +1,10 @@
 import * as db from './db.js';
 import { icon } from './icons.js';
 import { parsePrescription, parseDetails } from './rx-parse.js';
-import { status, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished } from './schedule.js';
+import { status, lastDose, dosesFor, remainingDoses, formatDuration, cycleSummary, isCourseFinished, upcomingDoses, stockInfo, unitsPerDose } from './schedule.js';
+import { buildIcs } from './ics.js';
+import * as lock from './lock.js';
+import { makeReport } from './report.js';
 
 // ---------- state ----------
 
@@ -19,7 +22,7 @@ const notified = new Set();
 
 const SETTINGS_KEY = 'pillpal-settings';
 const settings = Object.assign(
-  { theme: 'system', accent: 'teal', size: 'normal', dueSoonMin: 10, lastLabel: '' },
+  { theme: 'system', accent: 'teal', size: 'normal', dueSoonMin: 10, lastLabel: '', warnDays: 3, remindAgainMin: 30 },
   JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
 );
 function saveSettings() {
@@ -79,6 +82,9 @@ function toast(msg, action) {
   clearTimeout(toast.t);
   toast.t = setTimeout(() => el.classList.remove('show'), action ? 6000 : 3000);
 }
+
+const isIos = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
 // Each person gets their own colour, so people with the same initial are easy to tell apart.
 const HUES = [172, 30, 280, 215, 340, 130, 250, 5];
@@ -177,18 +183,8 @@ async function logDose(medId, takenAt, source) {
   await db.put('doses', dose);
   state.doses.push(dose);
   render();
-  toast(`${med.name}: dose logged ${fmtWhen(takenAt)}`, { label: 'Undo', run: () => undoDose(dose.id) });
+  toast(`${med.name}: dose logged ${fmtWhen(takenAt)}`);
   checkCompletion();
-}
-
-/** Only offered for a few seconds right after logging, to fix an accidental tap. */
-async function undoDose(id) {
-  const dose = state.doses.find((d) => d.id === id);
-  if (!dose || isLocked(rxById(medById(dose.medId)?.prescriptionId))) return;
-  await db.remove('doses', id);
-  state.doses = state.doses.filter((d) => d.id !== id);
-  if ($('#complete-dialog').open) $('#complete-dialog').close();
-  render();
 }
 
 async function editDoseTime(doseId, takenAt) {
@@ -257,8 +253,36 @@ function renderDashboard() {
   if (state.person !== 'all' && !list.some((p) => p.label === state.person)) state.person = 'all';
   el.innerHTML = `
     <div class="next-card" id="next-card"></div>
+    ${lowStockBanner(list)}
     ${personFilter(list)}
     ${list.filter(byPerson).map(rxGroup).join('')}`;
+}
+
+function stockOf(med) {
+  const rx = rxById(med.prescriptionId);
+  return rx && !isLocked(rx) ? stockInfo(med, state.doses, { warnDays: Number(settings.warnDays) || 3 }) : null;
+}
+const unitWord = (med, n) => {
+  const m = /(tablet|tab|capsule|cap|puff|sachet|drop|ml)/i.exec(med.dose || '');
+  const w = m ? { tab: 'tablet', cap: 'capsule' }[m[1].toLowerCase()] || m[1].toLowerCase() : 'dose';
+  return w === 'ml' ? `${n} ml` : `${n} ${w}${n === 1 ? '' : 's'}`;
+};
+function stockText(med, st) {
+  const n = Math.floor(st.daysLeft ?? 0);
+  const days = st.daysLeft === null ? '' : st.daysLeft < 1 ? ' · less than a day' : ` · about ${n} day${n === 1 ? '' : 's'}`;
+  return st.out ? 'Out of stock' : `${unitWord(med, Math.round(st.left * 10) / 10)} left${days}`;
+}
+
+function lowStockBanner(list) {
+  const low = list.filter(byPerson).flatMap((rx) => medsOf(rx.id).map((m) => ({ m, rx, st: stockOf(m) }))).filter((x) => x.st?.low);
+  if (!low.length) return '';
+  return `<div class="stock-banner" role="status">
+    <span class="stock-banner-icon">${icon('package')}</span>
+    <div><strong>Running low</strong>
+      <ul>${low.map(({ m, rx, st }) => `<li data-med="${m.id}" data-rx="${rx.id}">
+        <span>${esc(m.name)} <small>for ${esc(rx.label)} · ${esc(stockText(m, st))}</small></span>
+        <button class="btn small-btn" data-act="refill">Refill</button></li>`).join('')}</ul>
+    </div></div>`;
 }
 
 function rxGroup(rx) {
@@ -277,6 +301,7 @@ function rxGroup(rx) {
           <button data-act="detail">View details</button>
           <button data-act="edit-rx">Edit details</button>
           ${rx.blob ? '<button data-act="file">View prescription file</button>' : ''}
+          <button data-act="calendar">Add reminders to calendar</button>
           <button data-act="complete">Mark prescription complete</button>
         </div>
       </details>
@@ -304,6 +329,8 @@ function medCard(med) {
       <div class="timer" data-timer="${med.id}"></div>
     </div>
     ${left !== null ? `<div class="progress"><span style="width:${Math.round(((med.totalDoses - left) / med.totalDoses) * 100)}%"></span></div>` : ''}
+    ${(() => { const st = !finished && stockOf(med); return st ? `<div class="stock-line ${st.low ? 'low' : ''}">${icon('package')}<span>${esc(stockText(med, st))}</span>
+      <button class="link" data-act="refill">${st.low ? 'Refill' : 'Add stock'}</button></div>` : ''; })()}
     <div class="med-foot">
       <span class="muted small">${esc(meta.join(' · '))}</span>
       <span class="med-actions">
@@ -436,6 +463,7 @@ function renderDetail() {
       ${info ? `<dl class="info">${info}</dl>` : '<p class="muted">No patient or medical centre details yet.</p>'}
       <div class="row">
         ${rx.blob ? '<button class="btn small-btn" data-act="file">View prescription file</button>' : ''}
+        <button class="btn small-btn" data-act="pdf">${icon('file-down')} Export PDF</button>
         ${locked ? '' : '<button class="btn small-btn" data-act="edit-rx">Edit details</button>'}
       </div>
     </div>
@@ -482,13 +510,21 @@ function renderSettings() {
       <div class="swatches">${['teal', 'blue', 'violet', 'rose', 'amber', 'slate'].map((a) => `
         <label class="swatch" data-accent="${a}" title="${a}"><input type="radio" name="accent" value="${a}" ${settings.accent === a ? 'checked' : ''}><span></span></label>`).join('')}</div>
       <p class="label">Text size</p>${seg('size', settings.size, [['normal', 'Normal'], ['large', 'Large']])}`)}
-    ${section('reminders', icon('bell'), 'Reminders', notifyState === 'granted' ? 'Notifications on' : 'Notifications off', `
-      <p class="muted small">Pillpal can notify you when a dose is due while the app is open or in the background. Phones may pause this when it's fully closed.</p>
+    ${section('reminders', icon('bell'), 'Reminders & refills', notifyState === 'granted' ? 'Notifications on' : 'Notifications off', `
+      ${isIos() && !isStandalone() ? `<div class="hint">${icon('smartphone')}<p>On iPhone, notifications only work after you add Pillpal to your Home Screen: tap <b>Share</b>, then <b>Add to Home Screen</b>, and open it from there.</p></div>` : ''}
       ${notifyState === 'granted' ? '<p class="ok-text">Notifications are on.</p>'
         : notifyState === 'denied' ? '<p class="warn-text">Notifications are blocked in your browser settings.</p>'
-        : notifyState === 'unsupported' ? '<p class="muted">This browser does not support notifications.</p>'
+        : notifyState === 'unsupported' ? '<p class="muted small">This browser can\'t show notifications here. Calendar reminders below still work.</p>'
         : '<button class="btn" data-act="notify">Turn on notifications</button>'}
-      <p class="label">Mark a dose as "due soon"</p>${seg('dueSoonMin', settings.dueSoonMin, [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']])}`)}
+      <p class="muted small">Notifications arrive while Pillpal is open or recently used. Phones may pause them once it's fully closed, so for reminders you can count on, also add them to your calendar.</p>
+      <p class="label">Remind again if not taken</p>${seg('remindAgainMin', settings.remindAgainMin, [[0, 'Off'], [15, '15 min'], [30, '30 min'], [60, '1 hour']])}
+      <p class="label">Mark a dose as "due soon"</p>${seg('dueSoonMin', settings.dueSoonMin, [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']])}
+      <p class="label">Calendar reminders</p>
+      <p class="muted small">Saves the next two weeks of doses as a calendar file with an alert for each. Your phone's calendar reminds you even when Pillpal is closed. Save it again if you change a dose time.</p>
+      <button class="btn" data-act="calendar">${icon('calendar-plus')} Add all doses to calendar</button>
+      <p class="label">Warn me when a medicine is running low</p>${seg('warnDays', settings.warnDays, [[2, '2 days'], [3, '3 days'], [5, '5 days'], [7, '7 days']])}
+      <p class="muted small">Set how many you have on hand with Edit (pencil) or Add stock on a medicine. Pillpal counts down with each dose.</p>`)}
+    ${section('lock', icon('lock-keyhole'), 'App lock', lock.isEnabled() ? `On${lock.bioId() ? ' · Face ID / fingerprint' : ''}` : 'Off', lockSettingsBody())}
     ${section('data', icon('database-backup'), 'Backup & data', `${counts.active} active · ${counts.completed} completed`, `
       <p class="muted small">Everything is stored only in this browser on this device. Nothing is uploaded. Clearing browser data or uninstalling erases it, so save a backup now and then.</p>
       <p class="muted small" id="persist-status"></p>
@@ -642,7 +678,7 @@ function draftSection(draft, i, n) {
 
 function checkList(m) {
   if (!m) return [];
-  const words = { strength: 'strength', 'strength unit': 'strength unit (mg, ml…)', timing: 'how often', 'course length': 'course length' };
+  const words = { name: 'medicine name', strength: 'strength', 'strength unit': 'strength unit (mg, ml…)', timing: 'how often', 'course length': 'course length' };
   return [...new Set([...(m.missing || []), ...(m.unsure || [])].map((k) => words[k] || k))];
 }
 
@@ -658,6 +694,7 @@ function medRow(m, editing = false) {
         <span data-v="dose" class="muted"></span>
         <span data-v="course"></span>
         <span data-v="notes" class="muted small"></span>
+        ${m?.readAs ? `<span class="muted small">Read as “${esc(m.readAs)}”, matched to a known medicine name</span>` : ''}
         <span data-v="problem" class="chip warn"></span>
         <span data-v="check" class="chip warn"></span>
       </div>
@@ -806,6 +843,11 @@ function openMedEdit(med) {
   f.elements.intervalHours.value = med.intervalHours;
   f.elements.totalDoses.value = med.totalDoses || '';
   f.elements.notes.value = med.notes || '';
+  const st = stockInfo(med, state.doses);
+  f.elements.stock.value = st ? Math.round(st.left * 10) / 10 : '';
+  f.elements.stock.dataset.was = f.elements.stock.value;
+  f.elements.perDose.value = med.perDose || '';
+  f.elements.perDose.placeholder = String(unitsPerDose({ dose: med.dose }));
   $('#med-dialog').showModal();
 }
 
@@ -842,20 +884,191 @@ function showFile(blob, name) {
 
 // ---------- reminders ----------
 
-async function notifyDue(med, rx, dueAt) {
-  const key = `${med.id}:${dueAt}`;
+async function notify(key, title, body, data = {}) {
   if (notified.has(key)) return;
   notified.add(key);
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  // With the app lock on, keep medicine names off the lock screen.
+  if (lock.isEnabled()) { title = 'Pillpal'; body = data.kind === 'stock' ? 'A medicine is running low' : 'A dose is due'; }
+  const opts = { body, tag: key, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data };
+  if (data.kind === 'dose' && !lock.isEnabled()) opts.actions = [{ action: 'take', title: 'Taken now' }];
   const reg = await navigator.serviceWorker?.getRegistration();
-  const opts = { body: `${rx.label}${med.dose ? ' · ' + med.dose : ''} · due ${fmtWhen(dueAt)}`, tag: med.id, icon: 'icons/icon-192.png' };
-  if (reg) reg.showNotification(`Time for ${med.name}`, opts);
-  else new Notification(`Time for ${med.name}`, opts);
+  if (reg) reg.showNotification(title, opts);
+  else new Notification(title, opts);
+}
+
+function notifyDue(med, rx, dueAt) {
+  const late = Date.now() - dueAt;
+  const again = Number(settings.remindAgainMin) * 60000;
+  const body = `${rx.label}${med.dose ? ' · ' + med.dose : ''} · due ${fmtWhen(dueAt)}`;
+  if (!(again && late >= again)) notify(`${med.id}:${dueAt}`, `Time for ${med.name}`, body, { kind: 'dose', medId: med.id, dueAt });
+  else notify(`${med.id}:${dueAt}:again`, `Still due: ${med.name}`, body, { kind: 'dose', medId: med.id, dueAt });
+}
+
+function checkStockAlerts() {
+  const day = new Date().toDateString();
+  for (const rx of activeRx()) for (const m of medsOf(rx.id)) {
+    const st = stockOf(m);
+    if (st?.low) notify(`stock:${m.id}:${day}`, `${m.name} is running low`, `${rx.label} · ${stockText(m, st)}`, { kind: 'stock', medId: m.id });
+  }
+}
+
+/** Calendar file with an alert for each upcoming dose, so reminders work even when the app is closed. */
+function exportCalendar(rxs) {
+  const events = [];
+  for (const rx of rxs) for (const m of medsOf(rx.id)) {
+    for (const t of upcomingDoses(m, state.doses)) {
+      events.push({ uid: `${m.id}-${t}@pillpal`, start: t, title: `${m.name} for ${rx.label}`, description: [m.dose, m.notes].filter(Boolean).join(' · ') });
+    }
+  }
+  if (!events.length) return toast('No upcoming doses yet. Log the first dose of each medicine, then try again.');
+  download(new Blob([buildIcs(events)], { type: 'text/calendar' }), `pillpal-doses-${new Date().toISOString().slice(0, 10)}.ics`);
+  toast(`${events.length} dose reminder${events.length === 1 ? '' : 's'} saved for your calendar`);
+}
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+async function exportPdf(rx) {
+  if (!rx) return;
+  toast('Making PDF…');
+  const d = rx.details || {};
+  const locked = isLocked(rx);
+  const data = {
+    label: rx.label,
+    status: locked ? `Completed ${shortDate.format(new Date(rx.completedAt))}` : 'Active prescription',
+    details: DETAIL_FIELDS.filter(([k]) => d[k]).map(([k, label]) => [label, d[k]]),
+    medicines: medsOf(rx.id).map((m) => {
+      const st = (locked && rx.summaries?.[m.id]) || cycleSummary(m, state.doses);
+      return {
+        name: m.name,
+        line: [m.dose, courseText(m.intervalHours, m.totalDoses)].filter(Boolean).join(' · '),
+        notes: m.notes || '',
+        stats: [
+          ['Doses taken', `${st.dosesTaken}${m.totalDoses ? ` of ${m.totalDoses}` : ''}`],
+          ['Late doses', st.lateDoses],
+          ['First dose', st.firstDoseAt ? shortDate.format(new Date(st.firstDoseAt)) : '–'],
+          ['Last dose', st.lastDoseAt ? shortDate.format(new Date(st.lastDoseAt)) : '–'],
+        ],
+        doses: dosesFor(m.id, state.doses).slice().reverse().map((x) => dateTimeFmt.format(new Date(x.takenAt))),
+      };
+    }),
+    generated: dateTimeFmt.format(new Date()),
+  };
+  // The PDF's built-in font has no narrow spaces, which some locales put in times.
+  const clean = (v) => (typeof v === 'string' ? v.replace(/[\u202f\u00a0\u2009]/g, ' ') : Array.isArray(v) ? v.map(clean) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v);
+  try {
+    const brand = getComputedStyle(document.documentElement).getPropertyValue('--brand').trim();
+    const rgb = /^#([0-9a-f]{6})$/i.test(brand) ? [0, 2, 4].map((i) => parseInt(brand.slice(1 + i, 3 + i), 16)) : undefined;
+    const blob = await makeReport(clean(data), rgb);
+    const name = `Pillpal ${rx.label} ${d.date || shortDate.format(new Date(rx.createdAt))}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
+    const file = new File([blob], name, { type: 'application/pdf' });
+    if (navigator.canShare?.({ files: [file] }) && (isIos() || matchMedia('(pointer: coarse)').matches)) {
+      try { await navigator.share({ files: [file], title: name }); return; } catch (err) { if (err.name === 'AbortError') return; }
+    }
+    download(blob, name);
+    toast('PDF saved');
+  } catch (err) {
+    toast(`Could not make the PDF: ${err.message}`);
+  }
+}
+
+let refillMed = null;
+function openRefill(med) {
+  refillMed = med;
+  const st = stockInfo(med, state.doses);
+  $('#refill-title').textContent = `Refill ${med.name}`;
+  $('#refill-now').textContent = st ? `You have ${unitWord(med, Math.round(st.left * 10) / 10)} left.` : 'How many do you have now?';
+  const f = $('#refill-form');
+  f.reset();
+  f.elements.mode.value = st ? 'add' : 'set';
+  f.querySelector('.refill-mode').hidden = !st;
+  $('#refill-dialog').showModal();
+}
+
+// ---------- app lock ----------
+
+function lockSettingsBody() {
+  if (!lock.isEnabled()) {
+    return `<p class="muted small">Ask for a PIN, or Face ID / fingerprint where your phone has it, each time Pillpal opens.</p>
+      <button class="btn" data-act="lock-setup">${icon('lock-keyhole')} Set up a PIN</button>
+      <p class="muted small">The lock keeps others from opening Pillpal on your phone. If you forget the PIN, the only way back in is to erase everything.</p>`;
+  }
+  return `<p class="ok-text">App lock is on.</p>
+    <p class="label">Lock again after leaving the app</p>${'<div class="segmented">' + [[0, 'Right away'], [60, '1 min'], [300, '5 min'], [900, '15 min']].map(([v, l]) => `
+      <label><input type="radio" name="lockAfter" value="${v}" ${lock.lockAfter() === v ? 'checked' : ''}><span>${l}</span></label>`).join('') + '</div>'}
+    <p class="label">Face ID / fingerprint</p>
+    <div id="bio-row">${lock.bioId()
+      ? `<p class="muted small">On. You can still use your PIN.</p><button class="btn small-btn" data-act="lock-bio-off">Turn off</button>`
+      : `<button class="btn small-btn" data-act="lock-bio-on">${icon('scan-face')} Use Face ID / fingerprint</button>`}</div>
+    <p class="muted small">With the lock on, notifications don't show medicine names.</p>
+    <div class="row"><button class="btn small-btn" data-act="lock-change">Change PIN</button><button class="btn small-btn" data-act="lock-off">Turn off app lock</button></div>`;
+}
+
+let pinMode = null;
+function openPin(mode) {
+  pinMode = mode;
+  const f = $('#pin-form');
+  f.reset();
+  const show = (id, on) => { $(id).hidden = !on; $(id).querySelector('input').required = on; };
+  show('#pin-current-wrap', mode !== 'setup');
+  show('#pin-new-wrap', mode !== 'off');
+  show('#pin-confirm-wrap', mode !== 'off');
+  $('#pin-title').textContent = { setup: 'Set up a PIN', change: 'Change PIN', off: 'Turn off app lock' }[mode];
+  $('#pin-text').textContent = mode === 'off' ? 'Enter your PIN to turn the lock off.' : 'Use 4 to 8 digits. You\'ll enter it each time Pillpal opens.';
+  $('#pin-ok').textContent = mode === 'off' ? 'Turn off' : 'Save PIN';
+  $('#pin-error').textContent = '';
+  $('#pin-dialog').showModal();
+}
+const lockSetup = () => openPin('setup');
+const lockChangePin = () => openPin('change');
+const lockTurnOff = () => openPin('off');
+
+async function pinSubmit(e) {
+  e.preventDefault();
+  const f = e.target.elements;
+  const err = (m) => { $('#pin-error').textContent = m; };
+  if (pinMode !== 'setup' && !(await lock.checkPin(f.current.value))) return err('That PIN is not right.');
+  if (pinMode === 'off') {
+    lock.reset();
+    $('#pin-dialog').close();
+    render();
+    return toast('App lock turned off');
+  }
+  if (!/^\d{4,8}$/.test(f.pin.value)) return err('Use 4 to 8 digits.');
+  if (f.pin.value !== f.confirm.value) return err('The two PINs don\'t match.');
+  await lock.setPin(f.pin.value);
+  $('#pin-dialog').close();
+  render();
+  toast(pinMode === 'setup' ? 'App lock is on' : 'PIN changed');
+  if (pinMode === 'setup' && await lock.bioAvailable()) {
+    $('#bio-row')?.scrollIntoView({ block: 'center' });
+  }
+}
+
+async function lockBioOn() {
+  if (!(await lock.bioAvailable())) return toast('This phone or browser doesn\'t offer Face ID or fingerprint unlock here');
+  try {
+    lock.setBio(await lock.registerBio());
+    toast('Face ID / fingerprint unlock is on');
+  } catch {
+    toast('Face ID / fingerprint setup was cancelled');
+  }
+  render();
 }
 
 // ---------- events ----------
 
 function bind() {
+  // Opening a dialog focuses its title rather than the first button, so Safari doesn't draw a focus ring on Cancel.
+  for (const d of $$('dialog')) { const h = d.querySelector('h2'); if (h) { h.tabIndex = -1; h.autofocus = true; } }
   for (const b of $$('.bottomnav button')) b.onclick = () => setScreen(b.dataset.screen);
   $('#add-btn').onclick = () => $('#add-sheet').showModal();
   for (const d of $$('dialog')) {
@@ -880,7 +1093,10 @@ function bind() {
     Object.assign(med, {
       name: f.name.value.trim(), dose: f.dose.value.trim(), intervalHours: Number(f.intervalHours.value),
       totalDoses: f.totalDoses.value ? Number(f.totalDoses.value) : null, notes: f.notes.value.trim(),
+      perDose: f.perDose.value ? Number(f.perDose.value) : null,
     });
+    if (f.stock.value === '') { delete med.stock; delete med.stockSetAt; }
+    else if (f.stock.value !== f.stock.dataset.was) Object.assign(med, { stock: Number(f.stock.value), stockSetAt: Date.now() });
     await db.put('medications', med);
     $('#med-dialog').close();
     render();
@@ -913,10 +1129,33 @@ function bind() {
   $('#complete-later').onclick = () => { if (completing) snoozed.add(completing.id); completing = null; $('#complete-dialog').close(); };
   $('#complete-dialog').addEventListener('cancel', () => { if (completing) snoozed.add(completing.id); completing = null; });
 
+  $('#pin-form').addEventListener('submit', pinSubmit);
+
+  $('#refill-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    const med = refillMed;
+    const n = Number(f.amount.value);
+    if (!med || !(n >= 0) || isLocked(rxById(med.prescriptionId))) return;
+    const st = stockInfo(med, state.doses);
+    const total = f.mode.value === 'add' && st ? st.left + n : n;
+    Object.assign(med, { stock: Math.round(total * 100) / 100, stockSetAt: Date.now() });
+    await db.put('medications', med);
+    $('#refill-dialog').close();
+    render();
+    toast(`${med.name}: ${unitWord(med, Math.round(total * 10) / 10)} on hand`);
+  });
+
+  // A dose logged from a notification's "Taken now" button is saved by the service worker.
+  navigator.serviceWorker?.addEventListener('message', async (e) => {
+    if (e.data?.type === 'dose-logged') { await load(); render(); toast('Dose logged from the notification'); checkCompletion(); }
+  });
+
   $('#erase-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (e.target.elements.confirm.value.trim().toUpperCase() !== 'ERASE') return toast('Type ERASE to confirm');
     for (const s of db.STORES) await db.clear(s);
+    lock.reset();
     await load();
     $('#erase-dialog').close();
     setScreen('dashboard');
@@ -926,9 +1165,11 @@ function bind() {
   document.body.addEventListener('change', async (e) => {
     const t = e.target;
     if (t.closest('#screen-settings') && t.type === 'radio') {
-      settings[t.name] = t.name === 'dueSoonMin' ? Number(t.value) : t.value;
+      if (t.name === 'lockAfter') { lock.setAfter(Number(t.value)); return; }
+      settings[t.name] = ['dueSoonMin', 'warnDays', 'remindAgainMin'].includes(t.name) ? Number(t.value) : t.value;
       saveSettings();
       if (t.name === 'dueSoonMin') tick();
+      if (t.name === 'warnDays') render();
     }
     if (t.id === 'import') {
       const file = t.files[0];
@@ -968,6 +1209,14 @@ function bind() {
       case 'edit-rx': return isLocked(rx) ? null : openRxEdit(rx);
       case 'file': return showFile(rx.blob, rx.fileName || 'Prescription');
       case 'complete': return askComplete(rx, true);
+      case 'refill': return openRefill(med);
+      case 'calendar': return exportCalendar(rx ? [rx] : activeRx());
+      case 'pdf': return exportPdf(rx);
+      case 'lock-setup': return lockSetup();
+      case 'lock-change': return lockChangePin();
+      case 'lock-off': return lockTurnOff();
+      case 'lock-bio-on': return lockBioOn();
+      case 'lock-bio-off': lock.setBio(null); toast('Face ID / fingerprint unlock turned off'); return render();
       case 'notify': if ('Notification' in window) await Notification.requestPermission(); return render();
       case 'export': {
         const data = await db.exportBackup();
@@ -990,11 +1239,13 @@ function bind() {
 
 async function main() {
   saveSettings();
+  lock.init({ onErase: () => { $('#erase-form').reset(); $('#erase-dialog').showModal(); } });
   bind();
   await load();
   setScreen('dashboard');
   setInterval(tick, 1000);
-  setInterval(checkCompletion, 60000);
+  setInterval(() => { checkCompletion(); checkStockAlerts(); }, 60000);
+  checkStockAlerts();
   checkCompletion();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

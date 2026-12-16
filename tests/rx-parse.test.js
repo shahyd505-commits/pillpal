@@ -128,13 +128,13 @@ test('OCR joined list number onto the name', () => {
   assert.equal(m.name, 'Co-amoxiclav');
 });
 
-test('OCR misreads from a shadowed phone photo of a hospital table', () => {
+test('OCR misreads from a shadowed phone photo of a hospital table (name corrected from the medicine list)', () => {
   const meds = parsePrescription(`LJ       Medicine        Dose Route      Frequency     Duration | Qty
 1 | CO-AMOXICLAY 625MG TABLET [1tab | Oral    Three times a day      7Oays |21
 2 | PANTOPRAZOLE 40MG TABLET |[1wmb | Oral    Once dally before breakfast | 14 Days | 14
 3 | PARACETAMOL S00MG TABLET |2wmb | Oral  rr -   SDays |20`);
   assert.deepEqual(meds.map(pick), [
-    ['Co-amoxiclay', '625 mg', 8, 7],
+    ['Co-amoxiclav', '625 mg', 8, 7],
     ['Pantoprazole', '40 mg', 24, 14],
     ['Paracetamol', '500 mg', null, null],
   ]);

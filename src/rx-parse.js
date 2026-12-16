@@ -2,6 +2,48 @@
 // Pure functions, no DOM, so this can be unit tested in Node.
 // Every suggestion is shown to the user to check before anything is saved.
 
+import { DRUG_NAMES } from './drug-names.js';
+
+const KNOWN = new Map(DRUG_NAMES.map((n) => [n.toLowerCase().replace(/[^a-z]/g, ''), n]));
+
+/** Edit distance with swaps counted as one edit (Damerau–Levenshtein, restricted). */
+function distance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      rowMin = Math.min(rowMin, d[i][j]);
+    }
+    if (rowMin > max) return max + 1;
+  }
+  return d[a.length][b.length];
+}
+
+/**
+ * Match the first word of a medicine name against known medicine names.
+ * Returns { name, known, corrected } where corrected is true when a misreading was fixed.
+ */
+export function matchDrugName(name) {
+  const words = String(name).split(' ');
+  const first = words[0].toLowerCase().replace(/[^a-z]/g, '');
+  if (KNOWN.has(first)) return { name, known: true, corrected: false };
+  if (first.length < 5) return { name, known: false, corrected: false };
+  const max = first.length <= 6 ? 1 : first.length <= 9 ? 2 : 3;
+  let best = null;
+  for (const [low, canon] of KNOWN) {
+    if (low.length < 5) continue;
+    const dist = distance(first, low, max);
+    if (dist <= max && (!best || dist < best.dist)) best = { dist, canon };
+  }
+  if (!best) return { name, known: false, corrected: false };
+  return { name: [best.canon, ...words.slice(1)].join(' '), known: true, corrected: true };
+}
+
 const FORMS = {
   tab: 'tablet', tabs: 'tablet', tablet: 'tablet', tablets: 'tablet', tb: 'tablet',
   cap: 'capsule', caps: 'capsule', capsule: 'capsule', capsules: 'capsule',
@@ -18,7 +60,7 @@ const STRENGTH_RE = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${UNIT}(?:\\s*/\\s*\\d*(?
 const FORM_RE = new RegExp(`^(${Object.keys(FORMS).join('|')})\\b\\.?`, 'i');
 
 // Words that show up on prescriptions but are never medicine names.
-const NOT_NAMES = /^(rx|r\/|sig|every|once|twice|take|after|before|with|when|three|four|two|one|disp|dispense|refills?|take|apply|use|instill|inhale|qty|quantity|patient|name|age|sex|date|dr|doctor|diagnosis|dx|address|phone|tel|signature|clinic|hospital|reg|mrn|no|weight|wt|bp|pulse|temp|allergies|advice|review|follow|investigations?|c\/o|complaints?|dispensed|pharmacy|dept|nic|id|oral|inhalation|inhaled|topical|route|iv|im|sc|po|by\s+mouth|three|four|two)\b/i;
+const NOT_NAMES = /^(at|in|on|the|night|morning|evening|bedtime|noon|stat|x|rx|r\/|sig|every|once|twice|take|after|before|with|when|three|four|two|one|disp|dispense|refills?|take|apply|use|instill|inhale|qty|quantity|patient|name|age|sex|date|dr|doctor|diagnosis|dx|address|phone|tel|signature|clinic|hospital|reg|mrn|no|weight|wt|bp|pulse|temp|allergies|advice|review|follow|investigations?|c\/o|complaints?|dispensed|pharmacy|dept|nic|id|oral|inhalation|inhaled|topical|route|iv|im|sc|po|by\s+mouth|three|four|two)\b/i;
 
 /** Frequency phrases → hours between doses. Checked in order; first match wins. */
 const FREQUENCIES = [
@@ -104,6 +146,8 @@ export function fixOcr(text) {
     .replace(/\b(?:tmes|umes|t1mes|ttmes|mes)\b/gi, 'times')
     .replace(/\bbreaktast\b/gi, 'breakfast')
     .replace(/\bhrs\b/gi, 'hours')
+    // "sos" (as needed) is easily misread in handwriting
+    .replace(/(\b(?:tabs?|caps?|tablets?|capsules?)\s+)[cs5][o0][s5]\b/gi, '$1sos')
     // dosing patterns with a lost dash: "10-1" or "1-01" → "1-0-1"
     .replace(/(^|\s)([0-2])([0-2])-([0-2])(?=\s|$)/gm, '$1$2-$3-$4')
     .replace(/(^|\s)([0-2])-([0-2])([0-2])(?=\s|$)/gm, '$1$2-$3-$4');
@@ -141,7 +185,9 @@ function medStart(line) {
   // Without a form word or a unit, accept a line that starts with a name and carries dosing info,
   // e.g. "Augmentin 625 1-0-1 x 5d" or "Montek LC 0-0-1".
   const hasDosing = DOSE_PATTERN_RE.test(rest) || FREQUENCIES.some(([re]) => re.test(rest));
-  if (!form && !sm && !hasDosing) return null;
+  // Handwriting often loses the dosing details, so also accept a line that starts with a known medicine name.
+  const knownStart = !form && !sm && !hasDosing && /^[A-Za-z][A-Za-z\-]{4,}/.test(rest) && matchDrugName(rest.split(' ')[0]).known;
+  if (!form && !sm && !hasDosing && !knownStart) return null;
 
   let name;
   let strength = sm ? normaliseStrength(sm[0]) : '';
@@ -169,6 +215,8 @@ function medStart(line) {
 
   if (!name || name.length < 3 || !/[a-z]{3,}/i.test(name) || NOT_NAMES.test(name) || FORM_WORDS.test(name)) return null;
   if (name.split(' ').length > 5) return null; // a sentence, not a drug name
+  // Very short unknown words are usually misread instructions ("sos" read as "Cos").
+  if (name.replace(/[^a-z]/gi, '').length <= 3 && !matchDrugName(name).known) return null;
   return { name: titleCase(name), form, strength };
 }
 
@@ -202,8 +250,12 @@ function finish(med) {
   if (!intervalHours) missing.push('timing');
   if (!days && !totalDoses && !asNeeded) missing.push('course length');
 
+  const match = matchDrugName(med.name);
+  const unsure = new Set(med.unsure);
+  if (match.corrected) unsure.add('name');
   return {
-    name: med.name,
+    name: match.name,
+    readAs: match.corrected ? med.name : '',
     form: med.form,
     strength: med.strength,
     amount: amount.text,
@@ -215,7 +267,7 @@ function finish(med) {
     notes: notes.join(', '),
     source: med.lines.join('\n'),
     missing,
-    unsure: [...med.unsure].filter((u) => !missing.includes(u === 'how often' ? 'timing' : u)),
+    unsure: [...unsure].filter((u) => !missing.includes(u === 'how often' ? 'timing' : u)),
   };
 }
 

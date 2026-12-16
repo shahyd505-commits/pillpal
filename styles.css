@@ -353,3 +353,55 @@ input.needs-check { border-color: var(--warn) !important; box-shadow: 0 0 0 3px 
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 .topbar { min-height: calc(64px + env(safe-area-inset-top)); }
+
+/* ---------- refills ---------- */
+.stock-line { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: .84rem; color: var(--muted); }
+.stock-line .ico { width: 15px; height: 15px; }
+.stock-line .link { margin-left: auto; font-size: .84rem; padding: 2px 0; }
+.stock-line.low { color: var(--warn); font-weight: 600; }
+.stock-banner {
+  display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin: 0 0 14px; border-radius: var(--radius);
+  background: var(--warn-soft); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+}
+.stock-banner > div { flex: 1; min-width: 0; }
+.stock-banner-icon { color: var(--warn); padding-top: 2px; }
+.stock-banner-icon .ico { width: 22px; height: 22px; }
+.stock-banner ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.stock-banner li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stock-banner small { color: var(--muted); display: block; }
+.refill-mode { margin: 8px 0 4px; }
+.hint { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin: 12px 0 4px; border-radius: 12px; background: var(--brand-soft); }
+.hint .ico { width: 20px; height: 20px; color: var(--brand); margin-top: 2px; }
+.hint p { margin: 0; font-size: .88rem; }
+.setting-body .btn .ico { width: 18px; height: 18px; }
+
+/* ---------- app lock ---------- */
+html.locked main, html.locked .topbar, html.locked .bottomnav, html.locked #toast { visibility: hidden; }
+#lock-screen {
+  position: fixed; inset: 0; z-index: 100; background: var(--bg); display: grid; place-items: center;
+  padding: env(safe-area-inset-top) 20px env(safe-area-inset-bottom);
+}
+.lock-inner { width: min(320px, 100%); display: grid; justify-items: center; gap: 10px; text-align: center; }
+.brand-mark.big { width: 64px; height: 64px; border-radius: 18px; margin-bottom: 6px; }
+.brand-mark.big .ico { width: 36px; height: 36px; }
+.lock-msg { margin: 0; color: var(--muted); min-height: 2.6em; }
+.pin-dots { display: flex; gap: 14px; height: 18px; margin: 4px 0 14px; }
+.pin-dots span { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--muted); }
+.pin-dots span.on { background: var(--brand); border-color: var(--brand); }
+.pin-dots.shake { animation: shake .35s; }
+@keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+.keypad { display: grid; grid-template-columns: repeat(3, 72px); gap: 14px 22px; }
+.keypad button {
+  width: 72px; height: 72px; border-radius: 50%; border: 0; background: var(--card); color: var(--text); box-shadow: var(--shadow);
+  font: inherit; font-size: 1.6rem; font-weight: 600; cursor: pointer; display: grid; place-items: center;
+}
+.keypad button:active { background: var(--brand-soft); }
+.keypad [data-key="bio"], .keypad [data-key="del"] { background: none; box-shadow: none; color: var(--brand); }
+.keypad .ico { width: 28px; height: 28px; }
+
+/* ---------- iPhone polish ---------- */
+form input:not([type=radio]):not([type=checkbox]), form select, form textarea { font-size: max(16px, 1rem); } /* stops Safari zooming in on focus */
+button, .btn, label.btn { touch-action: manipulation; }
+body { -webkit-user-select: none; user-select: none; }
+input, textarea, .info dd, .dose-ol, .source-line { -webkit-user-select: text; user-select: text; }
+dialog h2:focus { outline: none; }

@@ -83,3 +83,48 @@ function endOfDay(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
 }
+
+/**
+ * Planned times of the next doses, counted from the last dose taken.
+ * Stops at the course's planned total, its end date, `until`, or `max` doses.
+ */
+export function upcomingDoses(med, doses, { now = Date.now(), until = now + 14 * 24 * HOUR, max = 200 } = {}) {
+  const last = lastDose(med.id, doses);
+  if (!last || !med.intervalHours || isCourseFinished(med, doses, now)) return [];
+  const left = remainingDoses(med, doses);
+  const end = med.endDate ? Math.min(until, endOfDay(med.endDate)) : until;
+  const out = [];
+  for (let t = last.takenAt + med.intervalHours * HOUR; t <= end && out.length < max; t += med.intervalHours * HOUR) {
+    if (left !== null && out.length >= left) break;
+    out.push(t);
+  }
+  return out;
+}
+
+/** Units per dose, read from text like "2 tablets" or "1 capsule". Defaults to 1. */
+export function unitsPerDose(med) {
+  if (med.perDose > 0) return Number(med.perDose);
+  const m = /^\s*(\d+(?:\.\d+)?|½|1\/2)\s*(tab|tablet|cap|capsule|puff|sachet|drop|pill|spoon|tsp|ml)/i.exec(med.dose || '');
+  if (!m) return 1;
+  return m[1] === '½' || m[1] === '1/2' ? 0.5 : Number(m[1]);
+}
+
+/**
+ * Stock on hand. `med.stock` is the count when it was last set (`med.stockSetAt`);
+ * each dose taken after that uses `unitsPerDose`.
+ * Returns null when the medicine has no stock count.
+ */
+export function stockInfo(med, doses, { now = Date.now(), warnDays = 3 } = {}) {
+  if (med.stock === undefined || med.stock === null || med.stock === '') return null;
+  const per = unitsPerDose(med);
+  const used = doses.filter((d) => d.medId === med.id && d.takenAt >= (med.stockSetAt || 0)).length * per;
+  const left = Math.max(0, Number(med.stock) - used);
+  const dosesLeft = Math.floor(left / per + 1e-9);
+  const daysLeft = med.intervalHours ? (dosesLeft * med.intervalHours) / 24 : null;
+  const courseLeft = remainingDoses(med, doses);
+  // Enough to finish the course: no need to refill.
+  const enough = courseLeft !== null && dosesLeft >= courseLeft;
+  const finished = isCourseFinished(med, doses, now);
+  const low = !finished && !enough && (dosesLeft <= 2 || (daysLeft !== null && daysLeft <= warnDays));
+  return { left, dosesLeft, daysLeft, per, low, out: !finished && !enough && dosesLeft === 0 };
+}

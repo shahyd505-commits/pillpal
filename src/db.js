@@ -33,9 +33,25 @@ async function run(store, mode, fn) {
   });
 }
 
-export const getAll = (store) => run(store, 'readonly', (s) => s.getAll());
-export const get = (store, id) => run(store, 'readonly', (s) => s.get(id));
-export const put = (store, value) => run(store, 'readwrite', (s) => s.put(value));
+// Prescription files are stored as plain bytes, not Blobs: Safari on iPhone has a history of
+// failing to save Blobs in IndexedDB, while ArrayBuffers work everywhere.
+const fromStored = (v) => {
+  if (v?.fileData) {
+    const { fileData, ...rest } = v;
+    return { ...rest, blob: new Blob([fileData], { type: v.type || '' }) };
+  }
+  return v;
+};
+
+export const getAll = async (store) => (await run(store, 'readonly', (s) => s.getAll())).map(fromStored);
+export const get = async (store, id) => fromStored(await run(store, 'readonly', (s) => s.get(id)));
+export async function put(store, value) {
+  if (value?.blob instanceof Blob) {
+    const { blob, ...rest } = value;
+    value = { ...rest, type: value.type || blob.type, fileData: await blob.arrayBuffer() };
+  }
+  return run(store, 'readwrite', (s) => s.put(value));
+}
 export const remove = (store, id) => run(store, 'readwrite', (s) => s.delete(id));
 export const clear = (store) => run(store, 'readwrite', (s) => s.clear());
 

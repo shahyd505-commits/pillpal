@@ -8,12 +8,19 @@
   <title>Pillpal</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Pillpal">
+  <meta name="format-detection" content="telephone=no">
   <script>
     // Apply saved appearance before first paint to avoid a flash.
     try {
       const s = JSON.parse(localStorage.getItem('pillpal-settings') || '{}');
       for (const k of ['theme', 'accent', 'size']) if (s[k]) document.documentElement.dataset[k] = s[k];
+      // Hide the app until the PIN is entered.
+      if (localStorage.getItem('pillpal-lock')) document.documentElement.classList.add('locked');
     } catch {}
   </script>
   <link rel="stylesheet" href="styles.css">
@@ -120,6 +127,11 @@
         <label>Total doses<input name="totalDoses" type="number" min="1" step="1" placeholder="Ongoing"></label>
       </div>
       <label>Notes<input name="notes" placeholder="e.g. after food"></label>
+      <div class="two">
+        <label>On hand<input name="stock" type="number" min="0" step="0.5" inputmode="decimal" placeholder="Not tracked"></label>
+        <label>Used per dose<input name="perDose" type="number" min="0.25" step="0.25" inputmode="decimal"></label>
+      </div>
+      <p class="muted small">Tablets, capsules, puffs or ml you have left. Pillpal counts down with each dose and warns you before you run out.</p>
       <div class="row end">
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
@@ -176,6 +188,39 @@
   </dialog>
 
   <!-- Erase everything -->
+  <!-- Refill -->
+  <dialog id="refill-dialog">
+    <form id="refill-form">
+      <h2 id="refill-title">Refill</h2>
+      <p id="refill-now" class="muted"></p>
+      <div class="segmented refill-mode">
+        <label><input type="radio" name="mode" value="add" checked><span>Add to what's left</span></label>
+        <label><input type="radio" name="mode" value="set"><span>Set the total</span></label>
+      </div>
+      <label>How many<input name="amount" type="number" min="0" step="0.5" inputmode="decimal" required placeholder="e.g. 30"></label>
+      <div class="row end">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- PIN set up, change and turn off -->
+  <dialog id="pin-dialog">
+    <form id="pin-form" novalidate>
+      <h2 id="pin-title">Set up a PIN</h2>
+      <p id="pin-text" class="muted small"></p>
+      <label id="pin-current-wrap">Current PIN<input name="current" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label>
+      <label id="pin-new-wrap">New PIN<input name="pin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8"></label>
+      <label id="pin-confirm-wrap">Type it again<input name="confirm" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8"></label>
+      <p id="pin-error" class="warn-text small" aria-live="polite"></p>
+      <div class="row end">
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="pin-ok">Save PIN</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="erase-dialog">
     <form id="erase-form">
       <h2 class="danger-text">Erase everything?</h2>
