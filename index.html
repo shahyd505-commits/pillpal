@@ -19,6 +19,10 @@
     try {
       const s = JSON.parse(localStorage.getItem('pillpal-settings') || '{}');
       for (const k of ['theme', 'accent', 'size']) if (s[k]) document.documentElement.dataset[k] = s[k];
+      // Follow the phone's own design language: iOS (Liquid Glass) or Android (Material 3).
+      const ua = navigator.userAgent;
+      const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      document.documentElement.dataset.platform = ios || /Macintosh/.test(ua) ? 'ios' : 'android';
       // Hide the app until the PIN is entered.
       if (localStorage.getItem('pillpal-lock')) document.documentElement.classList.add('locked');
     } catch {}
@@ -27,16 +31,12 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7" /><path d="m8.5 8.5 7 7" /></svg></span>
-      <h1 id="screen-title">Pillpal</h1>
-    </div>
-    <button id="add-btn" class="icon-round" aria-label="Add a prescription">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg>
-    </button>
+    <button class="top-back" data-act="back" hidden aria-label="Back"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg><span>Back</span></button>
+    <h1 id="screen-title" class="small-title">Pillpal</h1>
   </header>
 
   <main>
+    <div class="large-title" id="large-title"><h1 id="large-title-text">Pillpal</h1><p id="large-subtitle"></p></div>
     <section id="screen-dashboard" class="screen"></section>
     <section id="screen-history" class="screen" hidden></section>
     <section id="screen-completed" class="screen" hidden></section>
@@ -62,6 +62,8 @@
       <span>Settings</span>
     </button>
   </nav>
+
+  <button id="add-btn" class="fab" aria-label="Add a prescription"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg><span class="fab-label">Add</span></button>
 
   <!-- Add sheet -->
   <dialog id="add-sheet" class="sheet">
@@ -116,7 +118,7 @@
   </dialog>
 
   <!-- Edit a medicine on an active prescription -->
-  <dialog id="med-dialog">
+  <dialog id="med-dialog" class="sheet">
     <form id="med-form">
       <h2>Edit medicine</h2>
       <input type="hidden" name="id">
@@ -140,7 +142,7 @@
   </dialog>
 
   <!-- Edit prescription details -->
-  <dialog id="rx-edit-dialog">
+  <dialog id="rx-edit-dialog" class="sheet">
     <form id="rx-edit-form">
       <h2>Prescription details</h2>
       <input type="hidden" name="id">
@@ -154,7 +156,7 @@
   </dialog>
 
   <!-- Log or edit a dose time -->
-  <dialog id="dose-dialog">
+  <dialog id="dose-dialog" class="sheet">
     <form id="dose-form">
       <h2 id="dose-title">Log a dose</h2>
       <p id="dose-med" class="muted"></p>
@@ -169,7 +171,7 @@
   </dialog>
 
   <!-- Complete a prescription -->
-  <dialog id="complete-dialog">
+  <dialog id="complete-dialog" class="alert">
     <div class="complete-icon">✓</div>
     <h2 id="complete-title">Prescription finished</h2>
     <p id="complete-text" class="muted"></p>
@@ -181,7 +183,7 @@
   </dialog>
 
   <!-- File viewer -->
-  <dialog id="file-dialog" class="wide">
+  <dialog id="file-dialog" class="sheet wide">
     <h2 id="file-title">Prescription</h2>
     <div id="file-body"></div>
     <div class="row end"><button type="button" class="btn" data-close>Close</button></div>
@@ -189,7 +191,7 @@
 
   <!-- Erase everything -->
   <!-- Refill -->
-  <dialog id="refill-dialog">
+  <dialog id="refill-dialog" class="sheet">
     <form id="refill-form">
       <h2 id="refill-title">Refill</h2>
       <p id="refill-now" class="muted"></p>
@@ -206,7 +208,7 @@
   </dialog>
 
   <!-- PIN set up, change and turn off -->
-  <dialog id="pin-dialog">
+  <dialog id="pin-dialog" class="sheet">
     <form id="pin-form" novalidate>
       <h2 id="pin-title">Set up a PIN</h2>
       <p id="pin-text" class="muted small"></p>
@@ -221,7 +223,7 @@
     </form>
   </dialog>
 
-  <dialog id="erase-dialog">
+  <dialog id="erase-dialog" class="alert">
     <form id="erase-form">
       <h2 class="danger-text">Erase everything?</h2>
       <p class="muted">This permanently deletes every prescription, medicine, dose and file from this device. Save a backup first if you might need them.</p>
@@ -235,6 +237,7 @@
 
   <datalist id="people-list"></datalist>
   <div id="toast" role="status" aria-live="polite"></div>
+  <label id="haptic-switch" class="haptic-switch" aria-hidden="true"><input type="checkbox" switch tabindex="-1"></label>
 
   <script type="module" src="src/app.js"></script>
 </body>
