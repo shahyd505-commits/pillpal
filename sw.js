@@ -1,6 +1,6 @@
 // Caches the app files so Pillpal works offline. User data lives in IndexedDB, not here.
 // The text reader in /vendor is large, so it is cached the first time a prescription is scanned.
-const CACHE = 'pillpal-v2';
+const CACHE = 'pillpal-v3';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'src/app.js', 'src/db.js', 'src/schedule.js', 'src/rx-parse.js', 'src/ocr.js',

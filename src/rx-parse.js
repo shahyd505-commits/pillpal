@@ -18,7 +18,7 @@ const STRENGTH_RE = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*${UNIT}(?:\\s*/\\s*\\d*(?
 const FORM_RE = new RegExp(`^(${Object.keys(FORMS).join('|')})\\b\\.?`, 'i');
 
 // Words that show up on prescriptions but are never medicine names.
-const NOT_NAMES = /^(rx|sig|disp|dispense|refills?|take|apply|use|instill|inhale|qty|quantity|patient|name|age|sex|date|dr|doctor|diagnosis|dx|address|phone|tel|signature|clinic|hospital|reg|mrn|no|weight|wt|bp|pulse|temp|allergies|advice|review|follow|investigations?|c\/o|complaints?)\b/i;
+const NOT_NAMES = /^(rx|r\/|sig|every|once|twice|take|after|before|with|when|three|four|two|one|disp|dispense|refills?|take|apply|use|instill|inhale|qty|quantity|patient|name|age|sex|date|dr|doctor|diagnosis|dx|address|phone|tel|signature|clinic|hospital|reg|mrn|no|weight|wt|bp|pulse|temp|allergies|advice|review|follow|investigations?|c\/o|complaints?|dispensed|pharmacy|dept|nic|id|oral|inhalation|inhaled|topical|route|iv|im|sc|po|by\s+mouth|three|four|two)\b/i;
 
 /** Frequency phrases → hours between doses. Checked in order; first match wins. */
 const FREQUENCIES = [
@@ -49,41 +49,85 @@ const NOTES = [
  */
 export function parsePrescription(text) {
   const lines = cleanLines(text);
-  const meds = [];
-  let current = null;
 
-  for (const line of lines) {
+  // Classify each line as the start of a medicine, an instruction, or something else.
+  const items = lines.map((line) => {
+    if (line === '') return { kind: 'gap' };
     const start = medStart(line);
-    if (start) {
-      if (current) meds.push(current);
-      current = { ...start, lines: [line] };
-    } else if (current && looksLikeInstruction(line) && current.lines.length < 4) {
-      current.lines.push(line);
-    } else if (current) {
-      meds.push(current);
-      current = null;
-    }
-  }
-  if (current) meds.push(current);
+    if (start) return { kind: 'med', med: { ...start, lines: [line], unsure: new Set() } };
+    if (looksLikeInstruction(line)) return { kind: 'info', line };
+    return { kind: 'other', line };
+  });
 
+  // Attach instruction lines to a nearby medicine. Table cells and skewed photos often put an
+  // instruction just above its medicine, so prefer whichever neighbour is missing that detail.
+  items.forEach((it, i) => {
+    if (it.kind !== 'info') return;
+    const prev = nearestMed(items, i, -1, 3);
+    const next = nearestMed(items, i, 1, 2);
+    const gives = { timing: frequency(it.line) !== null, length: durationDays(it.line) !== null };
+    const lacks = (n) => n && ((gives.timing && frequency(n.med.lines.join(' ')) === null)
+      || (gives.length && durationDays(n.med.lines.join(' ')) === null));
+    const target = lacks(prev) ? prev : lacks(next) ? next : prev || next;
+    if (!target || target.med.lines.length >= 5) return;
+    target.med.lines.push(it.line);
+    // Borrowed from across a gap or from above: the match is a guess, so ask the user to check it.
+    if (target.gap || target === next) {
+      if (gives.timing) target.med.unsure.add('how often');
+      if (gives.length) target.med.unsure.add('course length');
+    }
+  });
+
+  const meds = items.filter((it) => it.kind === 'med').map((it) => it.med);
   return dedupe(meds.map(finish));
 }
 
+function nearestMed(items, i, step, max) {
+  let gap = false;
+  for (let j = i + step, n = 0; j >= 0 && j < items.length && n < max; j += step) {
+    if (items[j].kind === 'gap') { gap = true; continue; }
+    if (items[j].kind === 'med') return { med: items[j].med, gap };
+    if (items[j].kind === 'other') return null;
+    n++;
+  }
+  return null;
+}
+
+/** Common OCR misreads on prescriptions. */
+export function fixOcr(text) {
+  return text
+    .replace(/[|\[\]{}]/g, ' ')
+    .replace(/\b([0-9SOoIl]{1,4})\s*(mg|mcg|ml|MG|MCG|ML)\b/g, (m, n, u) => (/\d/.test(n) ? n.replace(/[Oo]/g, '0').replace(/S/g, '5').replace(/[Il]/g, '1') : n) + u)
+    .replace(/(\d)\s*[O0D]ays\b/g, '$1 Days')
+    .replace(/(\d)(tabs?|caps?|days?|weeks?)\b/gi, '$1 $2')
+    .replace(/\bdal+y\b|\bdaly\b|\bdaiiy\b/gi, 'daily')
+    .replace(/\b(?:tmes|umes|t1mes|ttmes|mes)\b/gi, 'times')
+    .replace(/\bbreaktast\b/gi, 'breakfast')
+    .replace(/\bhrs\b/gi, 'hours')
+    // dosing patterns with a lost dash: "10-1" or "1-01" → "1-0-1"
+    .replace(/(^|\s)([0-2])([0-2])-([0-2])(?=\s|$)/gm, '$1$2-$3-$4')
+    .replace(/(^|\s)([0-2])-([0-2])([0-2])(?=\s|$)/gm, '$1$2-$3-$4');
+}
+
 function cleanLines(text) {
-  return String(text || '')
+  return fixOcr(String(text || ''))
     .replace(/\r/g, '\n')
-    .replace(/[|]/g, ' ')
     .replace(/[–—]/g, '-')
     .split('\n')
     .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length > 1);
+    .filter((l, i, all) => l.length > 1 || (l === '' && i > 0 && all[i - 1] !== ''));
 }
+
+const DOSE_PATTERN_RE = /(?:^|\s)[0-2½](?:\s*-\s*[0-2½]){2,3}(?=\s|$|[a-z(])/i;
+const FORM_WORDS = new RegExp(`^(?:${Object.keys(FORMS).join('|')}|oral|route|dose|frequency|duration|medicine|drug)$`, 'i');
 
 /** If this line begins a new medication, return its name, form and strength. */
 function medStart(line) {
   let rest = line
-    .replace(/^(?:rx\.?\s*[:\-]?\s*)/i, '')
+    .replace(/^(?:r\s*[x/]\s*\.?\s*[:\-]?\s*)/i, '')
     .replace(/^\(?\d{1,2}\s*[.)\-:]\s*/, '') // list numbering: "1." "2)" "3 -"
+    .replace(/^\d{1,2}\s+(?=[A-Za-z])/, '') // "2 Pantoprazole"
+    .replace(/^\d(?=[A-Za-z]{2})/, '') // OCR joined numbering: "1co-amoxiclav"
     .replace(/^[•*\-–>]\s*/, '');
 
   let form = null;
@@ -94,20 +138,37 @@ function medStart(line) {
   }
 
   const sm = rest.match(STRENGTH_RE);
-  if (!form && !sm) return null;
+  // Without a form word or a unit, accept a line that starts with a name and carries dosing info,
+  // e.g. "Augmentin 625 1-0-1 x 5d" or "Montek LC 0-0-1".
+  const hasDosing = DOSE_PATTERN_RE.test(rest) || FREQUENCIES.some(([re]) => re.test(rest));
+  if (!form && !sm && !hasDosing) return null;
 
-  // The name is the text before the strength, or the first words after the form.
-  let name = sm ? rest.slice(0, sm.index) : rest;
+  let name;
+  let strength = sm ? normaliseStrength(sm[0]) : '';
+  if (sm) {
+    name = rest.slice(0, sm.index);
+  } else {
+    // Name is the leading words before the first number or dosing word.
+    const words = rest.split(' ');
+    const out = [];
+    for (const w of words) {
+      if (/^\d/.test(w) || /^(?:x|for|od|bd|bid|tds|tid|qid|qds|hs|sos|prn|once|twice|thrice|daily|every|one|two|three|four|q\d)/i.test(w)) break;
+      out.push(w);
+      if (out.length >= 4) break;
+    }
+    name = out.join(' ');
+    // A bare number straight after the name is usually the strength ("Brufen 400").
+    const after = rest.slice(name.length).trim().match(/^(\d{2,4}(?:\.\d+)?)(?!\s*-\s*\d)\b/);
+    if (after) strength = after[1];
+  }
   name = name.replace(/[,;:(]+\s*$/, '').trim();
-  if (!sm) name = name.split(/\s+(?=\d|x\b|for\b|-)/i)[0];
-  // Drop trailing frequency words that ran into the name.
   name = name.replace(/\b(?:od|bd|tds|tid|bid|qid|qds|hs|sos|prn|once|twice|daily)\b.*$/i, '').trim();
   name = name.replace(/[^A-Za-z0-9+\-/ ().]/g, '').replace(/\s+/g, ' ').trim();
+  // Trailing form words: "PARACETAMOL 500MG TABLET" leaves no trailing form, but "Amoxicillin Tab" can.
+  name = name.replace(new RegExp(`\\s+(?:${Object.keys(FORMS).join('|')})\\.?$`, 'i'), '').trim();
 
-  if (!name || name.length < 3 || !/[a-z]{3,}/i.test(name) || NOT_NAMES.test(name)) return null;
+  if (!name || name.length < 3 || !/[a-z]{3,}/i.test(name) || NOT_NAMES.test(name) || FORM_WORDS.test(name)) return null;
   if (name.split(' ').length > 5) return null; // a sentence, not a drug name
-
-  const strength = sm ? normaliseStrength(sm[0]) : '';
   return { name: titleCase(name), form, strength };
 }
 
@@ -117,7 +178,8 @@ function looksLikeInstruction(line) {
     || FREQUENCIES.some(([re]) => re.test(line))
     || durationDays(line) !== null
     || NOTES.some(([re]) => re.test(line))
-    || /^\d\s*-\s*\d\s*-\s*\d/.test(line);
+    || /^\d\s*-\s*\d\s*-\s*\d/.test(line)
+    || /^(?:required|needed|necessary|for pain|for fever)\b/i.test(line);
 }
 
 function finish(med) {
@@ -136,6 +198,7 @@ function finish(med) {
 
   const missing = [];
   if (!med.strength) missing.push('strength');
+  else if (/^\d+(?:\.\d+)?$/.test(med.strength)) missing.push('strength unit');
   if (!intervalHours) missing.push('timing');
   if (!days && !totalDoses && !asNeeded) missing.push('course length');
 
@@ -152,6 +215,7 @@ function finish(med) {
     notes: notes.join(', '),
     source: med.lines.join('\n'),
     missing,
+    unsure: [...med.unsure].filter((u) => !missing.includes(u === 'how often' ? 'timing' : u)),
   };
 }
 
@@ -205,7 +269,8 @@ function doseAmount(text, form) {
 }
 
 function normaliseStrength(s) {
-  return s.replace(/\s+/g, ' ').replace(/(\d)\s*([a-zµ%])/gi, '$1 $2').replace(/\bgm\b/i, 'g').replace(/\bug\b/i, 'mcg').trim();
+  return s.replace(/\s+/g, ' ').replace(/(\d)\s*([a-zµ%])/gi, '$1 $2').replace(/\bgm\b/i, 'g').replace(/\bug\b/i, 'mcg')
+    .replace(/\b(?:mg|mcg|ml|g|units?)\b/gi, (u) => u.toLowerCase()).trim();
 }
 
 function titleCase(s) {
